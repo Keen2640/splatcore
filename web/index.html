@@ -1,199 +1,195 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>splatcore: watch a 3D world learn itself</title>
-<meta name="description" content="Differentiable 3D Gaussian splatting written from scratch in C++. Watch 8,000 random Gaussians organize into a 3D scene, then compare predictions against ground truth on camera angles the model never saw." />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Splatcore training replay</title>
+<meta name="description" content="A differentiable Gaussian splatting engine written from scratch in C++20. Replay a training run from random noise to a 3D scene and compare its predictions with ground truth on held-out camera angles.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
 <style>
-  :root {
-    --bg: #04040b;
-    --ink: #e8ecff;
-    --muted: #8b90b8;
-    --faint: #50557a;
-    --cyan: #5ef2ff;
-    --magenta: #ff4fd8;
-    --lime: #b6ff5e;
-    --glass: rgba(14, 16, 34, 0.55);
-    --stroke: rgba(140, 150, 255, 0.16);
-    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
-    --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans);
-    overflow: hidden; -webkit-font-smoothing: antialiased; }
-  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-  #gl:active { cursor: grabbing; }
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#ffffff,#000000);
+  --ink:light-dark(#0b0b0b,#b8f5d0);
+  --soft:light-dark(#5d5d5d,#8fbfa2);
+  --rule:light-dark(#e4e4e4,#1d2a23);
+  --field:light-dark(#b8f5d0,#0e1a13);
+  --field-ink:light-dark(#06120b,#b8f5d0);
+  --stage:#05050d;
+  --mint:#b8f5d0;
+  --head:"Space Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --body:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--body);overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
 
-  /* Cinematic vignette + faint scanline grain over the canvas. */
-  .fx { position: fixed; inset: 0; pointer-events: none; }
-  .vignette { background: radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0,0,0,0.65) 100%); }
-  .grain { opacity: 0.06; background-image: repeating-linear-gradient(0deg, rgba(255,255,255,0.5) 0 1px, transparent 1px 3px); mix-blend-mode: overlay; }
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,440px);height:100%}
 
-  .panel { position: fixed; background: var(--glass); border: 1px solid var(--stroke); border-radius: 16px;
-    backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
-    box-shadow: 0 10px 40px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.04); }
+/* Stage: the live renderer. */
+#stage{position:relative;background:var(--stage);color:#f2f2f2;overflow:hidden}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#gl:active{cursor:grabbing}
+.cap{position:absolute;z-index:2;left:16px;top:14px;margin:0;padding:8px 12px;border-radius:8px;background:#05050dd9;font-size:14px;line-height:1.45;color:#c9c9d6;pointer-events:none;max-width:min(62ch,calc(100% - 240px))}
+.cap b{color:#fff;font-weight:600}
+.tools{position:absolute;left:16px;right:16px;bottom:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.corner{position:absolute;right:16px;top:12px;display:flex;gap:8px}
+.seg{display:flex;border:1px solid #3a3a48;border-radius:8px;overflow:hidden;background:#05050d}
+.seg button,.tog{min-height:44px;padding:0 14px;border:0;background:transparent;color:#b9b9c8;font-size:14px;cursor:pointer}
+.seg button+button{border-left:1px solid #3a3a48}
+.seg button.on{background:#f2f2f2;color:#05050d}
+.tog{border:1px solid #3a3a48;border-radius:8px;background:#05050d}
+.tog.on{color:#fff;border-color:#8a8a9a}
+.tog::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:8px;border:1px solid currentColor;vertical-align:1px}
+.tog.on::before{background:var(--mint);border-color:var(--mint)}
 
-  /* Brand */
-  .brand { position: fixed; top: 22px; left: 26px; pointer-events: none; max-width: min(460px, 60vw); }
-  .brand h1 { margin: 0; font-size: 13px; letter-spacing: 0.42em; font-weight: 700; text-transform: uppercase;
-    background: linear-gradient(90deg, var(--cyan), var(--magenta)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .brand h2 { margin: 10px 0 0; font-size: clamp(20px, 2.6vw, 34px); font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
-  .brand p { margin: 10px 0 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+#split{position:absolute;top:0;bottom:0;width:0;display:none;pointer-events:none}
+#split .line{position:absolute;inset:0 auto 0 -1px;width:2px;background:#fff}
+#split .grip{position:absolute;top:50%;left:-22px;width:44px;height:44px;margin-top:-22px;border-radius:50%;background:#fff;border:0;pointer-events:auto;cursor:ew-resize;touch-action:none}
+#split .grip::before,#split .grip::after{content:"";position:absolute;top:17px;border:5px solid transparent}
+#split .grip::before{left:8px;border-right:7px solid #05050d}
+#split .grip::after{right:8px;border-left:7px solid #05050d}
+#split .tag{position:absolute;top:calc(50% + 34px);font-size:13px;color:#fff;white-space:nowrap;background:#05050dcc;padding:3px 8px;border-radius:4px}
+#split .tag.l{right:12px}#split .tag.r{left:12px}
 
-  /* Stats */
-  .rightcol { position: fixed; top: 20px; right: 20px; bottom: 150px; width: 260px; display: flex; flex-direction: column; gap: 12px; pointer-events: none; }
-  .rightcol > .panel { position: relative; pointer-events: auto; }
-  .stats { padding: 12px 18px; }
-  .stat { display: flex; justify-content: space-between; align-items: baseline; padding: 5px 0; border-bottom: 1px dashed rgba(140,150,255,0.1); }
-  .stat:last-child { border-bottom: 0; }
-  .stat .k { color: var(--muted); font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; }
-  .stat .v { font-family: var(--mono); font-size: 15px; font-variant-numeric: tabular-nums; }
-  .stat .v.big { font-size: 22px; font-weight: 600; color: var(--cyan); text-shadow: 0 0 18px rgba(94,242,255,0.45); }
-  .stat .v.mag { color: var(--magenta); text-shadow: 0 0 18px rgba(255,79,216,0.4); }
-  .stat small { color: var(--faint); font-size: 11px; margin-left: 3px; }
+#loading{position:absolute;inset:0;display:grid;place-items:center;background:var(--stage);transition:opacity .5s}
+#loading div{width:min(280px,70%);font-size:14px;color:#c9c9d6}
+#loading i{display:block;height:2px;background:#2a2a36;margin-top:10px}
+#loading i b{display:block;height:100%;width:0;background:var(--mint)}
 
-  /* Controls */
-  .controls { top: 50%; left: 20px; transform: translateY(-50%); padding: 12px; display: flex; flex-direction: column; gap: 14px; }
-  .group-label { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--faint); margin: 0 4px 6px; }
-  .seg { display: flex; flex-direction: column; gap: 4px; }
-  .btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted); font: 500 13px var(--sans);
-    padding: 8px 12px; border-radius: 10px; text-align: left; cursor: pointer; display: flex; gap: 10px; align-items: center; transition: all .18s ease; }
-  .btn:hover { color: var(--ink); background: rgba(255,255,255,0.04); }
-  .btn.on { color: var(--ink); background: rgba(94,242,255,0.08); border-color: rgba(94,242,255,0.35); box-shadow: 0 0 22px rgba(94,242,255,0.12); }
-  .btn kbd { margin-left: auto; font: 10px var(--mono); color: var(--faint); border: 1px solid var(--stroke); border-radius: 5px; padding: 1px 5px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+/* Side column. */
+#side{overflow-y:auto;border-left:1px solid var(--rule);display:flex;flex-direction:column}
+#side>*{padding-inline:28px}
+header{padding-top:28px}
+.name{margin:0 0 18px;font:700 18px/1 var(--head);letter-spacing:-.01em}
+.name span{font:400 14px var(--body);color:var(--soft);margin-left:6px}
+h1{margin:0;font:700 clamp(30px,3.1vw,40px)/1.05 var(--head);letter-spacing:-.025em}
+.lede{margin:14px 0 22px;color:var(--soft);font-size:16px}
+.field{background:var(--field);color:var(--field-ink);padding-block:22px;display:grid;grid-template-columns:1fr 1fr;gap:6px 20px}
+.field .num{font:700 clamp(40px,4.4vw,56px)/1 var(--head);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.field .num small{font-size:.42em;font-weight:500;margin-left:4px;letter-spacing:0}
+.field p{margin:0;font-size:14px;line-height:1.35}
+.field .at{grid-column:1/-1;margin-top:10px;font-size:13px;opacity:.75}
+section{padding-block:24px;border-bottom:1px solid var(--rule)}
+h2{margin:0 0 12px;font:700 20px/1.2 var(--head);letter-spacing:-.01em}
+.replay{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;align-items:center}
+#play{width:44px;height:44px;border-radius:50%;border:1px solid var(--ink);background:transparent;cursor:pointer;display:grid;place-items:center}
+#play svg{width:16px;height:16px;fill:var(--ink)}
+#chart{display:block;width:100%;height:96px;cursor:pointer;touch-action:none}
+.axis{display:flex;justify-content:space-between;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:16px;margin-top:10px;font-size:13px;color:var(--soft)}
+.legend span::before{content:"";display:inline-block;width:14px;height:2px;background:var(--ink);vertical-align:4px;margin-right:6px}
+.legend span.d::before{background:none;border-top:2px dotted var(--soft)}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th{text-align:right;font-weight:500;color:var(--soft);padding:6px 0;border-bottom:1px solid var(--rule)}
+th:first-child,td:first-child{text-align:left}
+td{text-align:right;padding:0;border-bottom:1px solid var(--rule)}
+td button{all:unset;display:block;width:100%;min-height:40px;line-height:40px;cursor:pointer;box-sizing:border-box}
+tr:hover td,tr.on td{background:var(--field);color:var(--field-ink)}
+tr.on td:first-child button{font-weight:600}
+td:first-child button{padding-left:6px}td:last-child button{padding-right:6px}
+.note{font-size:13px;color:var(--soft);margin:10px 0 0}
+ol{margin:0;padding:0;list-style:none;display:grid;gap:12px}
+ol li{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:12px;font-size:14px;line-height:1.45}
+ol b{font-weight:600}
+footer{padding-block:20px 28px;font-size:13px;color:var(--soft);margin-top:auto}
+footer p{margin:0 0 8px}
+kbd{font:inherit;border:1px solid var(--rule);border-radius:4px;padding:0 5px}
 
-  /* Held-out cameras */
-  .heldout { padding: 12px 14px 14px; overflow: auto; min-height: 0; }
-  .heldout h3 { margin: 0 4px 4px; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
-  .heldout .hint { margin: 0 4px 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
-  .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .cam { border: 1px solid var(--stroke); background: rgba(255,79,216,0.04); color: var(--ink); border-radius: 10px; padding: 6px 9px; cursor: pointer;
-    font: 12px var(--sans); text-align: left; transition: all .18s ease; }
-  .cam:hover { border-color: rgba(255,79,216,0.5); }
-  .cam.on { border-color: var(--magenta); background: rgba(255,79,216,0.12); box-shadow: 0 0 20px rgba(255,79,216,0.25); }
-  .cam b { display: block; font: 600 14px var(--mono); color: var(--magenta); }
-  .cam span { color: var(--muted); font-size: 10.5px; }
-
-  /* Timeline */
-  .timeline { left: 50%; bottom: 20px; transform: translateX(-50%); width: min(860px, calc(100vw - 40px)); padding: 14px 18px 14px 14px;
-    display: grid; grid-template-columns: 48px 1fr; gap: 14px; align-items: center; }
-  .play { width: 48px; height: 48px; border-radius: 50%; border: 1px solid rgba(94,242,255,0.45); background: rgba(94,242,255,0.08);
-    color: var(--cyan); cursor: pointer; display: grid; place-items: center; box-shadow: 0 0 24px rgba(94,242,255,0.2); }
-  .play:hover { background: rgba(94,242,255,0.16); }
-  .play svg { width: 18px; height: 18px; fill: currentColor; }
-  .track-wrap { position: relative; }
-  #chart { width: 100%; height: 54px; display: block; }
-  .scrub { position: relative; height: 22px; cursor: pointer; }
-  .scrub .rail { position: absolute; left: 0; right: 0; top: 10px; height: 2px; background: rgba(140,150,255,0.18); border-radius: 2px; }
-  .scrub .fill { position: absolute; left: 0; top: 10px; height: 2px; background: linear-gradient(90deg, var(--cyan), var(--magenta)); border-radius: 2px; }
-  .scrub .knob { position: absolute; top: 4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 4px rgba(94,242,255,0.25), 0 0 18px rgba(94,242,255,0.8); }
-  .tl-meta { display: flex; justify-content: space-between; font: 11px var(--mono); color: var(--faint); margin-top: 2px; }
-  .tl-meta .now { color: var(--ink); }
-
-  /* Split compare */
-  #split { position: fixed; top: 0; bottom: 0; width: 0; pointer-events: none; display: none; }
-  #split .line { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: linear-gradient(180deg, transparent, var(--magenta) 20%, var(--cyan) 80%, transparent); box-shadow: 0 0 16px rgba(255,79,216,0.7); }
-  #split .handle { position: absolute; top: 50%; left: -18px; width: 36px; height: 36px; margin-top: -18px; border-radius: 50%; background: rgba(10,10,24,0.8);
-    border: 1px solid rgba(255,255,255,0.4); pointer-events: auto; cursor: ew-resize; display: grid; place-items: center; color: #fff; font: 14px var(--mono); }
-  #split .lab { position: absolute; top: calc(50% + 34px); font: 600 10px var(--sans); letter-spacing: 0.2em; padding: 5px 9px; border-radius: 6px; white-space: nowrap; }
-  #split .lab.l { right: 14px; color: var(--lime); background: rgba(182,255,94,0.08); border: 1px solid rgba(182,255,94,0.35); }
-  #split .lab.r { left: 14px; color: var(--cyan); background: rgba(94,242,255,0.08); border: 1px solid rgba(94,242,255,0.35); }
-
-  #banner { position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%); padding: 8px 14px; font: 12px var(--sans); color: var(--ink);
-    opacity: 0; transition: opacity .3s ease; pointer-events: none; border-radius: 999px; max-width: min(680px, 92vw); text-align: center; }
-  #banner.show { opacity: 1; }
-  #banner b { color: var(--magenta); font-family: var(--mono); }
-
-  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 10; transition: opacity .6s ease; }
-  #loading .inner { text-align: center; }
-  #loading .bar { width: 240px; height: 2px; background: rgba(140,150,255,0.15); margin: 16px auto 0; border-radius: 2px; overflow: hidden; }
-  #loading .bar div { height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--magenta)); transition: width .2s; }
-  #loading p { font: 12px var(--mono); color: var(--muted); margin: 0; letter-spacing: 0.08em; }
-
-  .foot { position: fixed; left: 26px; bottom: 26px; color: var(--faint); font-size: 11px; line-height: 1.5; max-width: 260px; pointer-events: none; }
-
-  @media (max-width: 1100px) { .controls, .foot { display: none; } }
-  @media (max-height: 760px) { .heldout .hint, .stat.opt { display: none; } }
-  @media (max-width: 760px) {
-    .rightcol { left: 12px; right: 12px; width: auto; top: auto; bottom: 138px; }
-    .stats { display: grid; grid-template-columns: repeat(3, 1fr); padding: 10px; gap: 6px; }
-    .stat { flex-direction: column; border: 0; padding: 2px; } .stat.opt { display: none; }
-    .heldout { display: none; } .brand p { display: none; }
-    .timeline { bottom: 12px; }
-  }
+@media (max-width:900px){
+  body{overflow:auto}
+  main{display:block;height:auto}
+  #stage{height:68vh;min-height:420px}
+  #side{overflow:visible;border-left:0}
+  #side>*{padding-inline:max(16px,5vw)}
+}
+@media (max-width:480px){
+  .tools{gap:6px}.seg button,.tog{padding:0 10px;font-size:13px}
+  .cap{font-size:13px;top:66px;max-width:calc(100% - 32px)}
+  ol li{grid-template-columns:1fr;gap:2px}
+}
+@media (prefers-reduced-motion:reduce){#loading{transition:none}}
 </style>
 </head>
 <body>
-<canvas id="gl"></canvas>
-<div class="fx vignette"></div>
-<div class="fx grain"></div>
-
-<div class="brand">
-  <h1>splatcore</h1>
-  <h2>Watch a 3D world learn itself.</h2>
-  <p>8,000 random Gaussians, 48 photos, one differentiable renderer I wrote from scratch in C++. Press play to watch them organize into the scene, then check the prediction on camera angles the model never saw.</p>
-</div>
-
-<div class="rightcol">
-<div class="panel stats" id="stats">
-  <div class="stat"><span class="k">Iteration</span><span class="v" id="s-iter">0</span></div>
-  <div class="stat"><span class="k">Unseen-view PSNR</span><span class="v big" id="s-psnr">0.0<small>dB</small></span></div>
-  <div class="stat"><span class="k">Depth within 5%</span><span class="v mag" id="s-delta">0%</span></div>
-  <div class="stat opt"><span class="k">Depth error (AbsRel)</span><span class="v" id="s-absrel">-</span></div>
-  <div class="stat opt"><span class="k">Gaussians</span><span class="v" id="s-n">-</span></div>
-  <div class="stat opt"><span class="k">Render</span><span class="v" id="s-fps">-</span></div>
-</div>
-
-<div class="panel controls">
-  <div>
-    <div class="group-label">Show</div>
-    <div class="seg" id="seg-view">
-      <button class="btn on" data-view="pred"><span class="dot" style="color:var(--cyan)"></span>Prediction<kbd>1</kbd></button>
-      <button class="btn" data-view="gt"><span class="dot" style="color:var(--lime)"></span>Ground truth<kbd>2</kbd></button>
-      <button class="btn" data-view="split"><span class="dot" style="color:var(--magenta)"></span>Split compare<kbd>S</kbd></button>
+<main>
+  <div id="stage">
+    <canvas id="gl" aria-label="Live 3D render of the trained Gaussians. Drag to orbit, scroll to zoom."></canvas>
+    <p class="cap" id="cap">Iteration <b id="v-iter">0</b> of 3,000. Drag to orbit.</p>
+    <div id="split"><div class="line"></div><span class="tag l">Ground truth</span><span class="tag r">Prediction</span><button class="grip" id="grip" aria-label="Drag to move the comparison divider"></button></div>
+    <div class="tools">
+      <div class="seg" id="seg-view" role="group" aria-label="What to render">
+        <button id="v-pred" data-view="pred" class="on">Prediction</button><button id="v-gt" data-view="gt">Ground truth</button><button id="v-split" data-view="split">Compare</button>
+      </div>
+      <div class="seg" id="seg-shade" role="group" aria-label="Shading">
+        <button id="sh-color" data-shade="color" class="on">Color</button><button id="sh-depth" data-shade="depth">Depth</button>
+      </div>
     </div>
-  </div>
-  <div>
-    <div class="group-label">Vision</div>
-    <div class="seg" id="seg-shade">
-      <button class="btn on" data-shade="color">Color<kbd>C</kbd></button>
-      <button class="btn" data-shade="depth">Depth<kbd>D</kbd></button>
+    <div class="corner">
+      <button class="tog on" id="btn-cams">Cameras</button>
+      <button class="tog on" id="btn-spin">Orbit</button>
     </div>
+    <div id="loading"><div><span id="load-msg">Loading the training run</span><i><b id="load-bar"></b></i></div></div>
   </div>
-  <div>
-    <div class="group-label">Scene</div>
-    <div class="seg">
-      <button class="btn on" id="btn-cams">Camera rig<kbd>R</kbd></button>
-      <button class="btn on" id="btn-spin">Auto-orbit<kbd>O</kbd></button>
+
+  <aside id="side">
+    <header>
+      <p class="name">splatcore <span>differentiable Gaussian splatting in C++20</span></p>
+      <h1>Rebuilt from 48 images, accurate from angles it never saw</h1>
+      <p class="lede">8,000 Gaussians start as random noise. A renderer I wrote from scratch, with every gradient derived by hand, pulls them into the scene. Eight camera angles were held back from training to test the result.</p>
+    </header>
+
+    <div class="field" aria-live="polite">
+      <div><div class="num" id="v-psnr">0<small>dB</small></div><p>image quality on the 8 held-out views (PSNR)</p></div>
+      <div><div class="num" id="v-delta">0<small>%</small></div><p>of pixels with depth within 5% of the truth</p></div>
+      <p class="at" id="v-at">At iteration 0</p>
     </div>
-  </div>
-</div>
 
-<div class="panel heldout">
-  <h3>Held-out cameras</h3>
-  <p class="hint">The model never trained on these views. Click one to fly there and compare its prediction with the ground truth.</p>
-  <div class="cams" id="cams"></div>
-</div>
-</div>
+    <section>
+      <h2>Training replay</h2>
+      <div class="replay">
+        <button id="play" aria-label="Play the training replay"><svg viewBox="0 0 16 16" id="play-icon"><path d="M3 1.5 14 8 3 14.5z"/></svg></button>
+        <div>
+          <canvas id="chart" aria-label="Held-out PSNR and depth accuracy over training. Click or drag to scrub."></canvas>
+          <div class="axis"><span>random start</span><span id="axis-end">iteration 3,000</span></div>
+        </div>
+      </div>
+      <div class="legend"><span>PSNR</span><span class="d">depth within 5%</span></div>
+      <p class="note">The x-axis follows the saved snapshots, which are dense early, when most of the structure appears.</p>
+    </section>
 
-<div class="panel timeline">
-  <button class="play" id="play" aria-label="Play training"><svg viewBox="0 0 24 24" id="play-icon"><path d="M7 4l13 8-13 8z"/></svg></button>
-  <div class="track-wrap">
-    <canvas id="chart"></canvas>
-    <div class="scrub" id="scrub"><div class="rail"></div><div class="fill" id="fill"></div><div class="knob" id="knob"></div></div>
-    <div class="tl-meta"><span>random init</span><span class="now" id="tl-now">iteration 0</span><span id="tl-end">-</span></div>
-  </div>
-</div>
+    <section>
+      <h2>Eight held-out views</h2>
+      <table>
+        <thead><tr><th>View</th><th>PSNR</th><th>Depth error</th><th>Within 5%</th></tr></thead>
+        <tbody id="cams"></tbody>
+      </table>
+      <p class="note">Select a row to fly to that camera and compare the prediction with the ground truth. Depth error is mean absolute relative error.</p>
+    </section>
 
-<div id="split"><div class="line"></div><div class="lab l">GROUND TRUTH</div><div class="lab r">PREDICTION</div><div class="handle">⇆</div></div>
-<div id="banner" class="panel"></div>
+    <section>
+      <h2>What runs in each step</h2>
+      <ol>
+        <li><b>Project</b><span>Each 3D Gaussian becomes a screen-space ellipse through the camera Jacobian.</span></li>
+        <li><b>Bin and sort</b><span>Ellipses go into 16 by 16 pixel tiles, sorted front to back.</span></li>
+        <li><b>Blend</b><span>Alpha compositing per pixel, stopping once the pixel is opaque.</span></li>
+        <li><b>Differentiate</b><span>Hand-derived gradients for position, scale, rotation, opacity and color, matching finite differences to about 1e-8.</span></li>
+        <li><b>Update</b><span id="step-ms">Adam, multithreaded on the CPU.</span></li>
+      </ol>
+    </section>
 
-<div class="foot">Ground truth is a procedural scene rendered by the same engine. Metrics are computed in C++ on 8 held-out cameras; this page renders the trained Gaussians live with WebGL2.</div>
-
-<div id="loading"><div class="inner"><p id="load-msg">LOADING GAUSSIANS</p><div class="bar"><div id="load-bar"></div></div></div></div>
-
+    <footer>
+      <p>The ground truth is a procedural scene rendered by the same engine, so these numbers measure the optimizer and renderer, not a camera pipeline. Real photos are the next milestone.</p>
+      <p>This page draws the trained Gaussians live with WebGL2 at <span id="fps">-</span>. Keys: <kbd>space</kbd> play, <kbd>S</kbd> compare, <kbd>D</kbd> depth, <kbd>3</kbd> to <kbd>9</kbd> held-out views.</p>
+    </footer>
+  </aside>
+</main>
 <script type="module" src="viewer.js"></script>
 </body>
 </html>

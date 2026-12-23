@@ -3,3 +3,4 @@ out/
 *.ppm
 .DS_Store
 out_train.log
+out_bench.txt
