@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Splatcore training replay</title>
+<script>if(/[?&]embed\b/.test(location.search))document.documentElement.classList.add("embed")</script>
 <meta name="description" content="A differentiable Gaussian splatting engine written from scratch in C++20. Replay a training run from random noise to a 3D scene and compare its predictions with ground truth on held-out camera angles.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -114,6 +115,15 @@ kbd{font:inherit;border:1px solid var(--rule);border-radius:4px;padding:0 5px}
   .cap{font-size:13px;top:66px;max-width:calc(100% - 32px)}
   ol li{grid-template-columns:1fr;gap:2px}
 }
+/* ?embed: just the stage, for showing inside another page. */
+.full{display:none;min-height:44px;align-items:center;padding:0 14px;border:1px solid #3a3a48;border-radius:8px;background:#05050d;color:#fff;font-size:14px;text-decoration:none}
+.embed body{overflow:hidden}
+.embed main{display:block;height:100%}
+.embed #side{display:none}
+.embed #stage{height:100%;min-height:0}
+.embed #gl{touch-action:pan-y}
+.embed .full{display:inline-flex}
+.embed #btn-spin{display:none}
 @media (prefers-reduced-motion:reduce){#loading{transition:none}}
 </style>
 </head>
@@ -132,6 +142,7 @@ kbd{font:inherit;border:1px solid var(--rule);border-radius:4px;padding:0 5px}
       </div>
     </div>
     <div class="corner">
+      <a class="full" href="./" target="_blank" rel="noopener">Full demo</a>
       <button class="tog on" id="btn-cams">Cameras</button>
       <button class="tog on" id="btn-spin">Orbit</button>
     </div>

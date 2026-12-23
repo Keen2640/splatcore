@@ -360,6 +360,7 @@ async function main() {
 
   // ---------------------------------------------------------- state
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const embed = document.documentElement.classList.contains('embed');
   const state = {
     view: 'pred', shade: 'color', showCams: true, spin: !reduceMotion,
     orbit: { az: 0.6, elev: 0.42, radius: 7.5 },
@@ -403,7 +404,9 @@ async function main() {
       const c = manifest.test_cameras[state.selected];
       cap.innerHTML = `<b>Held-out view ${state.selected + 1}.</b> Never used in training. ${c.psnr.toFixed(2)} dB, depth error ${(100 * c.depth_absrel).toFixed(2)}%. Drag the divider to compare.`;
     } else {
-      cap.innerHTML = `Iteration <b id="v-iter">0</b> of ${fmt(lastIter)}. Drag to orbit, scroll to zoom.`;
+      cap.innerHTML = embed
+        ? `Iteration <b id="v-iter">0</b> of ${fmt(lastIter)}. <b id="v-emb">0</b> dB on views it never saw. Drag to orbit.`
+        : `Iteration <b id="v-iter">0</b> of ${fmt(lastIter)}. Drag to orbit, scroll to zoom.`;
     }
   }
 
@@ -509,6 +512,7 @@ async function main() {
   });
   canvas.addEventListener('pointerup', () => (drag = null));
   canvas.addEventListener('wheel', (e) => {
+    if (embed && !e.ctrlKey) return; // embedded: let the host page scroll; pinch still zooms
     e.preventDefault();
     state.orbit.radius = clamp(state.orbit.radius * Math.exp(e.deltaY * 0.001), 2.2, 14);
     clearSelection();
@@ -569,6 +573,8 @@ async function main() {
       const m = metricsAt(state.t);
       const it = $('#v-iter');
       if (it) it.textContent = fmt(m.iter);
+      const emb = $('#v-emb');
+      if (emb) emb.textContent = m.psnr.toFixed(1);
       $('#v-psnr').innerHTML = `${m.psnr.toFixed(1)}<small>dB</small>`;
       $('#v-delta').innerHTML = `${(100 * m.delta).toFixed(1)}<small>%</small>`;
       $('#v-at').textContent = state.t >= maxT
@@ -638,6 +644,7 @@ async function main() {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { shownT = -1; });
   $('#loading').style.opacity = '0';
   setTimeout(() => $('#loading').remove(), 600);
+  caption();
   requestAnimationFrame(frame);
   if (!reduceMotion) setTimeout(play, 600);
 }
