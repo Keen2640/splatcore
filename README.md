@@ -4,6 +4,9 @@ A differentiable 3D Gaussian Splatting renderer and trainer, written from scratc
 It has no autograd framework, no CUDA libraries and no third-party splatting code: the
 forward rasterizer, the backward pass, the optimizer and the WebGL2 viewer are all in this repo.
 
+**Live demo: [keen2640.github.io/splatcore](https://keen2640.github.io/splatcore/)**. It replays a
+training run in your browser and compares predictions with ground truth on held-out cameras.
+
 ![Training replay: 8,000 random Gaussians partway through fitting the scene](docs/training-replay.jpg)
 
 ## What it does today
