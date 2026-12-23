@@ -99,10 +99,15 @@ run is 3.8 MB.
 
 ## Run it
 
-Needs a C++20 compiler (tested with Apple clang 17) and Python 3 only to serve the viewer.
+Needs a C++20 compiler (developed with Apple clang 17; CI builds with GCC and Clang on Linux)
+and Python 3 only to serve the viewer.
 
 ```bash
 make test
+```
+
+```bash
+make sanitize
 ```
 
 ```bash
@@ -143,7 +148,7 @@ targets below.
 ## Roadmap
 
 The repo is the CPU reference for everything that follows: every GPU kernel gets checked
-against it.
+against it. [ROADMAP.md](ROADMAP.md) breaks these into small, testable steps.
 
 - [x] Differentiable tile rasterizer, gradient-checked
 - [x] Trainer with held-out color and depth evaluation
