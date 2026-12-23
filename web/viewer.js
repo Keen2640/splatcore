@@ -363,7 +363,7 @@ async function main() {
   const embed = document.documentElement.classList.contains('embed');
   const state = {
     view: 'pred', shade: 'color', showCams: true, spin: !reduceMotion,
-    orbit: { az: 0.6, elev: 0.42, radius: 7.5 },
+    orbit: { az: 0.6, elev: 0.42, radius: embed ? 6.4 : 7.5 },
     flight: null, selected: -1, split: 0.5,
     t: 0, playing: false, playStart: 0, playFrom: 0,
   };
