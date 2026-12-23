@@ -47,21 +47,26 @@ function cameraToOrbit(cam) {
 }
 
 // ---------------------------------------------------------------- data
+// Reports decoded bytes received. Content-Length is not used for sizing:
+// with gzip (as GitHub Pages serves .bin files) it is the compressed size,
+// smaller than what the stream yields.
 async function fetchWithProgress(url, onProgress) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  const total = +res.headers.get('content-length') || 0;
-  if (!res.body || !total) return new Uint8Array(await res.arrayBuffer()).buffer;
+  if (!res.body) return res.arrayBuffer();
   const reader = res.body.getReader();
-  const out = new Uint8Array(total);
+  const chunks = [];
   let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    out.set(value, got);
+    chunks.push(value);
     got += value.length;
-    onProgress(got, total);
+    onProgress(got);
   }
+  const out = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
   return out.buffer;
 }
 
