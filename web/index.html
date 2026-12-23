@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>splatcore: watch a 3D world learn itself</title>
+<meta name="description" content="Differentiable 3D Gaussian splatting written from scratch in C++. Watch 8,000 random Gaussians organize into a 3D scene, then compare predictions against ground truth on camera angles the model never saw." />
+<style>
+  :root {
+    --bg: #04040b;
+    --ink: #e8ecff;
+    --muted: #8b90b8;
+    --faint: #50557a;
+    --cyan: #5ef2ff;
+    --magenta: #ff4fd8;
+    --lime: #b6ff5e;
+    --glass: rgba(14, 16, 34, 0.55);
+    --stroke: rgba(140, 150, 255, 0.16);
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+    --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans);
+    overflow: hidden; -webkit-font-smoothing: antialiased; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  #gl:active { cursor: grabbing; }
+
+  /* Cinematic vignette + faint scanline grain over the canvas. */
+  .fx { position: fixed; inset: 0; pointer-events: none; }
+  .vignette { background: radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0,0,0,0.65) 100%); }
+  .grain { opacity: 0.06; background-image: repeating-linear-gradient(0deg, rgba(255,255,255,0.5) 0 1px, transparent 1px 3px); mix-blend-mode: overlay; }
+
+  .panel { position: fixed; background: var(--glass); border: 1px solid var(--stroke); border-radius: 16px;
+    backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+    box-shadow: 0 10px 40px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.04); }
+
+  /* Brand */
+  .brand { position: fixed; top: 22px; left: 26px; pointer-events: none; max-width: min(460px, 60vw); }
+  .brand h1 { margin: 0; font-size: 13px; letter-spacing: 0.42em; font-weight: 700; text-transform: uppercase;
+    background: linear-gradient(90deg, var(--cyan), var(--magenta)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand h2 { margin: 10px 0 0; font-size: clamp(20px, 2.6vw, 34px); font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
+  .brand p { margin: 10px 0 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+
+  /* Stats */
+  .rightcol { position: fixed; top: 20px; right: 20px; bottom: 150px; width: 260px; display: flex; flex-direction: column; gap: 12px; pointer-events: none; }
+  .rightcol > .panel { position: relative; pointer-events: auto; }
+  .stats { padding: 12px 18px; }
+  .stat { display: flex; justify-content: space-between; align-items: baseline; padding: 5px 0; border-bottom: 1px dashed rgba(140,150,255,0.1); }
+  .stat:last-child { border-bottom: 0; }
+  .stat .k { color: var(--muted); font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+  .stat .v { font-family: var(--mono); font-size: 15px; font-variant-numeric: tabular-nums; }
+  .stat .v.big { font-size: 22px; font-weight: 600; color: var(--cyan); text-shadow: 0 0 18px rgba(94,242,255,0.45); }
+  .stat .v.mag { color: var(--magenta); text-shadow: 0 0 18px rgba(255,79,216,0.4); }
+  .stat small { color: var(--faint); font-size: 11px; margin-left: 3px; }
+
+  /* Controls */
+  .controls { top: 50%; left: 20px; transform: translateY(-50%); padding: 12px; display: flex; flex-direction: column; gap: 14px; }
+  .group-label { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--faint); margin: 0 4px 6px; }
+  .seg { display: flex; flex-direction: column; gap: 4px; }
+  .btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted); font: 500 13px var(--sans);
+    padding: 8px 12px; border-radius: 10px; text-align: left; cursor: pointer; display: flex; gap: 10px; align-items: center; transition: all .18s ease; }
+  .btn:hover { color: var(--ink); background: rgba(255,255,255,0.04); }
+  .btn.on { color: var(--ink); background: rgba(94,242,255,0.08); border-color: rgba(94,242,255,0.35); box-shadow: 0 0 22px rgba(94,242,255,0.12); }
+  .btn kbd { margin-left: auto; font: 10px var(--mono); color: var(--faint); border: 1px solid var(--stroke); border-radius: 5px; padding: 1px 5px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+
+  /* Held-out cameras */
+  .heldout { padding: 12px 14px 14px; overflow: auto; min-height: 0; }
+  .heldout h3 { margin: 0 4px 4px; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+  .heldout .hint { margin: 0 4px 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .cam { border: 1px solid var(--stroke); background: rgba(255,79,216,0.04); color: var(--ink); border-radius: 10px; padding: 6px 9px; cursor: pointer;
+    font: 12px var(--sans); text-align: left; transition: all .18s ease; }
+  .cam:hover { border-color: rgba(255,79,216,0.5); }
+  .cam.on { border-color: var(--magenta); background: rgba(255,79,216,0.12); box-shadow: 0 0 20px rgba(255,79,216,0.25); }
+  .cam b { display: block; font: 600 14px var(--mono); color: var(--magenta); }
+  .cam span { color: var(--muted); font-size: 10.5px; }
+
+  /* Timeline */
+  .timeline { left: 50%; bottom: 20px; transform: translateX(-50%); width: min(860px, calc(100vw - 40px)); padding: 14px 18px 14px 14px;
+    display: grid; grid-template-columns: 48px 1fr; gap: 14px; align-items: center; }
+  .play { width: 48px; height: 48px; border-radius: 50%; border: 1px solid rgba(94,242,255,0.45); background: rgba(94,242,255,0.08);
+    color: var(--cyan); cursor: pointer; display: grid; place-items: center; box-shadow: 0 0 24px rgba(94,242,255,0.2); }
+  .play:hover { background: rgba(94,242,255,0.16); }
+  .play svg { width: 18px; height: 18px; fill: currentColor; }
+  .track-wrap { position: relative; }
+  #chart { width: 100%; height: 54px; display: block; }
+  .scrub { position: relative; height: 22px; cursor: pointer; }
+  .scrub .rail { position: absolute; left: 0; right: 0; top: 10px; height: 2px; background: rgba(140,150,255,0.18); border-radius: 2px; }
+  .scrub .fill { position: absolute; left: 0; top: 10px; height: 2px; background: linear-gradient(90deg, var(--cyan), var(--magenta)); border-radius: 2px; }
+  .scrub .knob { position: absolute; top: 4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 4px rgba(94,242,255,0.25), 0 0 18px rgba(94,242,255,0.8); }
+  .tl-meta { display: flex; justify-content: space-between; font: 11px var(--mono); color: var(--faint); margin-top: 2px; }
+  .tl-meta .now { color: var(--ink); }
+
+  /* Split compare */
+  #split { position: fixed; top: 0; bottom: 0; width: 0; pointer-events: none; display: none; }
+  #split .line { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: linear-gradient(180deg, transparent, var(--magenta) 20%, var(--cyan) 80%, transparent); box-shadow: 0 0 16px rgba(255,79,216,0.7); }
+  #split .handle { position: absolute; top: 50%; left: -18px; width: 36px; height: 36px; margin-top: -18px; border-radius: 50%; background: rgba(10,10,24,0.8);
+    border: 1px solid rgba(255,255,255,0.4); pointer-events: auto; cursor: ew-resize; display: grid; place-items: center; color: #fff; font: 14px var(--mono); }
+  #split .lab { position: absolute; top: calc(50% + 34px); font: 600 10px var(--sans); letter-spacing: 0.2em; padding: 5px 9px; border-radius: 6px; white-space: nowrap; }
+  #split .lab.l { right: 14px; color: var(--lime); background: rgba(182,255,94,0.08); border: 1px solid rgba(182,255,94,0.35); }
+  #split .lab.r { left: 14px; color: var(--cyan); background: rgba(94,242,255,0.08); border: 1px solid rgba(94,242,255,0.35); }
+
+  #banner { position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%); padding: 8px 14px; font: 12px var(--sans); color: var(--ink);
+    opacity: 0; transition: opacity .3s ease; pointer-events: none; border-radius: 999px; max-width: min(680px, 92vw); text-align: center; }
+  #banner.show { opacity: 1; }
+  #banner b { color: var(--magenta); font-family: var(--mono); }
+
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 10; transition: opacity .6s ease; }
+  #loading .inner { text-align: center; }
+  #loading .bar { width: 240px; height: 2px; background: rgba(140,150,255,0.15); margin: 16px auto 0; border-radius: 2px; overflow: hidden; }
+  #loading .bar div { height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--magenta)); transition: width .2s; }
+  #loading p { font: 12px var(--mono); color: var(--muted); margin: 0; letter-spacing: 0.08em; }
+
+  .foot { position: fixed; left: 26px; bottom: 26px; color: var(--faint); font-size: 11px; line-height: 1.5; max-width: 260px; pointer-events: none; }
+
+  @media (max-width: 1100px) { .controls, .foot { display: none; } }
+  @media (max-height: 760px) { .heldout .hint, .stat.opt { display: none; } }
+  @media (max-width: 760px) {
+    .rightcol { left: 12px; right: 12px; width: auto; top: auto; bottom: 138px; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); padding: 10px; gap: 6px; }
+    .stat { flex-direction: column; border: 0; padding: 2px; } .stat.opt { display: none; }
+    .heldout { display: none; } .brand p { display: none; }
+    .timeline { bottom: 12px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="fx vignette"></div>
+<div class="fx grain"></div>
+
+<div class="brand">
+  <h1>splatcore</h1>
+  <h2>Watch a 3D world learn itself.</h2>
+  <p>8,000 random Gaussians, 48 photos, one differentiable renderer I wrote from scratch in C++. Press play to watch them organize into the scene, then check the prediction on camera angles the model never saw.</p>
+</div>
+
+<div class="rightcol">
+<div class="panel stats" id="stats">
+  <div class="stat"><span class="k">Iteration</span><span class="v" id="s-iter">0</span></div>
+  <div class="stat"><span class="k">Unseen-view PSNR</span><span class="v big" id="s-psnr">0.0<small>dB</small></span></div>
+  <div class="stat"><span class="k">Depth within 5%</span><span class="v mag" id="s-delta">0%</span></div>
+  <div class="stat opt"><span class="k">Depth error (AbsRel)</span><span class="v" id="s-absrel">-</span></div>
+  <div class="stat opt"><span class="k">Gaussians</span><span class="v" id="s-n">-</span></div>
+  <div class="stat opt"><span class="k">Render</span><span class="v" id="s-fps">-</span></div>
+</div>
+
+<div class="panel controls">
+  <div>
+    <div class="group-label">Show</div>
+    <div class="seg" id="seg-view">
+      <button class="btn on" data-view="pred"><span class="dot" style="color:var(--cyan)"></span>Prediction<kbd>1</kbd></button>
+      <button class="btn" data-view="gt"><span class="dot" style="color:var(--lime)"></span>Ground truth<kbd>2</kbd></button>
+      <button class="btn" data-view="split"><span class="dot" style="color:var(--magenta)"></span>Split compare<kbd>S</kbd></button>
+    </div>
+  </div>
+  <div>
+    <div class="group-label">Vision</div>
+    <div class="seg" id="seg-shade">
+      <button class="btn on" data-shade="color">Color<kbd>C</kbd></button>
+      <button class="btn" data-shade="depth">Depth<kbd>D</kbd></button>
+    </div>
+  </div>
+  <div>
+    <div class="group-label">Scene</div>
+    <div class="seg">
+      <button class="btn on" id="btn-cams">Camera rig<kbd>R</kbd></button>
+      <button class="btn on" id="btn-spin">Auto-orbit<kbd>O</kbd></button>
+    </div>
+  </div>
+</div>
+
+<div class="panel heldout">
+  <h3>Held-out cameras</h3>
+  <p class="hint">The model never trained on these views. Click one to fly there and compare its prediction with the ground truth.</p>
+  <div class="cams" id="cams"></div>
+</div>
+</div>
+
+<div class="panel timeline">
+  <button class="play" id="play" aria-label="Play training"><svg viewBox="0 0 24 24" id="play-icon"><path d="M7 4l13 8-13 8z"/></svg></button>
+  <div class="track-wrap">
+    <canvas id="chart"></canvas>
+    <div class="scrub" id="scrub"><div class="rail"></div><div class="fill" id="fill"></div><div class="knob" id="knob"></div></div>
+    <div class="tl-meta"><span>random init</span><span class="now" id="tl-now">iteration 0</span><span id="tl-end">-</span></div>
+  </div>
+</div>
+
+<div id="split"><div class="line"></div><div class="lab l">GROUND TRUTH</div><div class="lab r">PREDICTION</div><div class="handle">⇆</div></div>
+<div id="banner" class="panel"></div>
+
+<div class="foot">Ground truth is a procedural scene rendered by the same engine. Metrics are computed in C++ on 8 held-out cameras; this page renders the trained Gaussians live with WebGL2.</div>
+
+<div id="loading"><div class="inner"><p id="load-msg">LOADING GAUSSIANS</p><div class="bar"><div id="load-bar"></div></div></div></div>
+
+<script type="module" src="viewer.js"></script>
+</body>
+</html>
