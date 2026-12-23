@@ -2,7 +2,9 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "scene.hpp"
@@ -53,6 +55,41 @@ inline bool write_splat(const std::string& path, const Gaussians<float>& g, floa
   }
   std::fclose(f);
   return true;
+}
+
+// Compact 20-byte snapshot record used by the web viewer's training timeline:
+//   int16 position[3]  (value / kPosRange * 32767)
+//   int16 log_scale[3] (value / kLogScaleRange * 32767)
+//   int8  quat[4]      (normalized, * 127)
+//   uint8 rgba[4]
+// Every snapshot stores all Gaussians in the same order, so the viewer can
+// interpolate between snapshots.
+constexpr float kPosRange = 4.0f;
+constexpr float kLogScaleRange = 10.0f;
+constexpr int kSnapshotRecordBytes = 20;
+
+inline void append_snapshot(FILE* f, const Gaussians<float>& g) {
+  auto i16 = [](float v, float range) {
+    const float s = std::max(-1.0f, std::min(1.0f, v / range)) * 32767.0f;
+    return int16_t(std::lround(s));
+  };
+  std::vector<unsigned char> rec(g.size() * kSnapshotRecordBytes);
+  for (std::size_t i = 0; i < g.size(); ++i) {
+    unsigned char* r = rec.data() + i * kSnapshotRecordBytes;
+    int16_t p[3], s[3];
+    for (int k = 0; k < 3; ++k) {
+      p[k] = i16(g.mean[3 * i + k], kPosRange);
+      s[k] = i16(g.log_scale[3 * i + k], kLogScaleRange);
+    }
+    std::memcpy(r, p, 6);
+    std::memcpy(r + 6, s, 6);
+    const float* q = &g.quat[4 * i];
+    const float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (int k = 0; k < 4; ++k) r[12 + k] = (unsigned char)int8_t(std::lround(q[k] / n * 127.0f));
+    for (int k = 0; k < 3; ++k) r[16 + k] = (unsigned char)std::lround(sigmoid(g.color_logit[3 * i + k]) * 255.0f);
+    r[19] = (unsigned char)std::lround(sigmoid(g.opacity_logit[i]) * 255.0f);
+  }
+  std::fwrite(rec.data(), 1, rec.size(), f);
 }
 
 }  // namespace splat

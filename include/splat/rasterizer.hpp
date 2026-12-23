@@ -231,6 +231,40 @@ void render_forward(const Gaussians<T>& g, const Camera<T>& cam, const RasterSet
   });
 }
 
+// Expected depth and accumulated opacity per pixel, using the same blending
+// weights as the color pass:  D = sum(w_i z_i) / sum(w_i).
+// Must be called right after render_forward with the same inputs.
+template <class T>
+void render_depth(const Camera<T>& cam, const RasterSettings<T>& rs, ThreadPool& pool,
+                  const ForwardState<T>& st, std::vector<T>& depth, std::vector<T>& opacity) {
+  const int W = cam.width, H = cam.height;
+  depth.assign(std::size_t(W) * H, T(0));
+  opacity.assign(std::size_t(W) * H, T(0));
+  pool.parallel_for(std::size_t(st.tiles_x) * st.tiles_y, [&](std::size_t tile, unsigned) {
+    const int tx = int(tile) % st.tiles_x, ty = int(tile) / st.tiles_x;
+    const uint32_t begin = st.tile_offset[tile];
+    for (int py = ty * kTile; py < std::min(H, (ty + 1) * kTile); ++py)
+      for (int px = tx * kTile; px < std::min(W, (tx + 1) * kTile); ++px) {
+        const std::size_t pix = std::size_t(py) * W + px;
+        const T fx = T(px) + T(0.5), fy = T(py) + T(0.5);
+        T Tr = 1, d = 0;
+        for (uint32_t k = 0; k < st.n_contrib[pix]; ++k) {
+          const auto& p = st.proj[st.tile_list[begin + k]];
+          const T dx = fx - p.u, dy = fy - p.v;
+          const T power = T(-0.5) * (p.conic_a * dx * dx + p.conic_c * dy * dy) - p.conic_b * dx * dy;
+          if (power > T(0)) continue;
+          const T alpha = std::min(rs.max_alpha, p.opacity * std::exp(power));
+          if (alpha < rs.min_alpha) continue;
+          d += alpha * Tr * p.depth;
+          Tr *= (T(1) - alpha);
+        }
+        const T acc = T(1) - Tr;
+        opacity[pix] = acc;
+        depth[pix] = acc > T(1e-6) ? d / acc : T(0);
+      }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Backward
 // ---------------------------------------------------------------------------
