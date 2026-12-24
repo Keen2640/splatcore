@@ -1,10 +1,13 @@
 // Correctness tests for the rasterizer.
 //  * forward: closed-form single-Gaussian cases, background, occlusion order
 //  * determinism across thread counts
+//  * radix depth sort: same result as std::stable_sort
 //  * backward: central finite differences in double precision for every
 //    parameter of every Gaussian in a multi-tile scene with overlaps
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <random>
 #include <string>
 
@@ -116,6 +119,70 @@ static void test_thread_determinism() {
   CHECK(a.data == b.data, "outputs differ");
 }
 
+template <class K> static void check_radix(const char* what, std::size_t n, int distinct) {
+  std::mt19937_64 rng(n + 31 * std::size_t(distinct));
+  std::vector<K> values(static_cast<std::size_t>(distinct));
+  for (auto& v : values) v = K(rng());
+  std::vector<SortItem<K>> input(n);
+  for (std::size_t i = 0; i < n; ++i)
+    input[i] = {distinct > 0 ? values[rng() % values.size()] : K(rng()), uint32_t(i)};
+  auto want = input;
+  std::stable_sort(want.begin(), want.end(), [](const auto& a, const auto& b) { return a.key < b.key; });
+  for (unsigned threads : {1u, 2u, 8u}) {
+    ThreadPool pool(threads);
+    // min_block 1 forces one block per thread; the default is what render uses.
+    for (std::size_t min_block : {std::size_t(1), std::size_t(1) << 16}) {
+      auto got = input;
+      std::vector<SortItem<K>> scratch;
+      radix_sort(got, scratch, pool, min_block);
+      bool same = got.size() == n;
+      for (std::size_t i = 0; same && i < n; ++i) same = got[i].key == want[i].key && got[i].id == want[i].id;
+      CHECK(same, "%s: n=%zu distinct=%d threads=%u min_block=%zu differs from stable_sort", what, n, distinct,
+            threads, min_block);
+    }
+  }
+}
+
+static void test_radix_sort() {
+  std::printf("[sort] radix sort matches std::stable_sort at 1, 2 and 8 threads\n");
+  // distinct = 0: random keys; 1: all equal (every pass skipped); 7: long runs
+  // of duplicates, which only come out in id order if every pass is stable.
+  for (std::size_t n : {0u, 1u, 2u, 1000u, 200003u})
+    for (int distinct : {0, 1, 7, 5000}) {
+      check_radix<uint32_t>("32-bit", n, distinct);
+      check_radix<uint64_t>("64-bit", n, distinct);
+    }
+
+  std::printf("[sort] float keys keep the order of floats and doubles\n");
+  const double inf = std::numeric_limits<double>::infinity();
+  const std::vector<double> ascending = {-inf, -1e30, -2.5, -1.0, -1e-30, 0.0, 1e-30, 0.2, 1.0, 1.000001, 1e30, inf};
+  for (std::size_t i = 0; i + 1 < ascending.size(); ++i) {
+    CHECK(float_key(float(ascending[i])) < float_key(float(ascending[i + 1])), "float order at %zu", i);
+    CHECK(float_key(ascending[i]) < float_key(ascending[i + 1]), "double order at %zu", i);
+  }
+  CHECK(float_key(-0.0f) == float_key(0.0f) && float_key(-0.0) == float_key(0.0), "signed zeros differ");
+}
+
+static void test_depth_ties() {
+  std::printf("[forward] tile lists are ordered by depth, then id\n");
+  Gaussians<float> g = random_gaussians<float>(20000, 1.0f, 0.02f, 13);
+  // Identity camera: depth is exactly mean.z, so five planes give many ties.
+  for (std::size_t i = 0; i < g.size(); ++i) g.mean[3 * i + 2] = 3.0f + 0.25f * float(i % 5);
+  auto cam = front_camera<float>(96, 64);
+  ThreadPool pool(8);
+  Image<float> img;
+  ForwardState<float> st;
+  render_forward(g, cam, RasterSettings<float>{}, pool, img, st);
+  CHECK(st.num_visible > 10000, "too few visible to produce many ties: %zu", st.num_visible);
+  bool ordered = true;
+  for (std::size_t t = 0; t + 1 < st.tile_offset.size(); ++t)
+    for (uint32_t k = st.tile_offset[t] + 1; k < st.tile_offset[t + 1]; ++k) {
+      const uint32_t a = st.tile_list[k - 1], b = st.tile_list[k];
+      ordered &= st.proj[a].depth < st.proj[b].depth || (st.proj[a].depth == st.proj[b].depth && a < b);
+    }
+  CHECK(ordered, "tile list out of order");
+}
+
 // L = sum(w * image) for fixed random w, so dL/dimage = w exactly.
 static double weighted_loss(const Gaussians<double>& g, const Camera<double>& cam, const RasterSettings<double>& rs,
                             ThreadPool& pool, const std::vector<double>& w) {
@@ -184,6 +251,8 @@ int main() {
   test_empty_and_behind_camera();
   test_occlusion_order();
   test_thread_determinism();
+  test_radix_sort();
+  test_depth_ties();
   test_gradients_finite_difference();
   if (g_failures) {
     std::printf("\n%d check(s) FAILED\n", g_failures);

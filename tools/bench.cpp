@@ -1,12 +1,15 @@
 // Rasterizer latency benchmark: forward and backward time at 640x480 across
 // scene sizes and thread counts. Reports the median of several runs after a
-// warm-up, and prints a markdown table.
+// warm-up, and prints a markdown table. A second table times the depth sort on
+// its own against std::sort.
 //
 //   ./build/bench [--runs 9] [--width 640] [--height 480]
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,6 +23,42 @@ using Clock = std::chrono::steady_clock;
 static double median(std::vector<double> v) {
   std::sort(v.begin(), v.end());
   return v[v.size() / 2];
+}
+
+// Depth sort alone, on random depths. The copy of the input is not timed.
+static void bench_sort(const std::vector<std::size_t>& sizes, const std::vector<unsigned>& threads, int runs) {
+  std::printf("\n| items | sort | threads | ms |\n|---:|---|---:|---:|\n");
+  for (std::size_t n : sizes) {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> depth(2.0f, 6.0f);
+    std::vector<float> d(n);
+    std::vector<SortItem<uint32_t>> input(n), items, scratch;
+    for (std::size_t i = 0; i < n; ++i) {
+      d[i] = depth(rng);
+      input[i] = {float_key(d[i]), uint32_t(i)};
+    }
+    // What the rasterizer did before: sort ids, looking depths up through them.
+    std::vector<double> ms;
+    for (int r = 0; r < runs; ++r) {
+      std::vector<uint32_t> order(n);
+      std::iota(order.begin(), order.end(), 0u);
+      auto t0 = Clock::now();
+      std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return d[a] < d[b]; });
+      ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+    }
+    std::printf("| %zu | std::sort | 1 | %.2f |\n", n, median(ms));
+    for (unsigned t : threads) {
+      ThreadPool pool(t);
+      ms.clear();
+      for (int r = 0; r < runs; ++r) {
+        items = input;
+        auto t0 = Clock::now();
+        radix_sort(items, scratch, pool);
+        ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+      }
+      std::printf("| %zu | radix | %u | %.2f |\n", n, t, median(ms));
+    }
+  }
 }
 
 int main(int argc, char** argv) {
@@ -70,5 +109,6 @@ int main(int argc, char** argv) {
       std::fflush(stdout);
     }
   }
+  bench_sort(sizes, threads, runs);
   return 0;
 }

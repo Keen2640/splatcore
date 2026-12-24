@@ -21,7 +21,7 @@ Rules for every step:
 
 ## 1. CPU scaling
 
-- [ ] **Parallel radix sort.** LSD radix sort of (depth, id) pairs with per-block histograms,
+- [x] **Parallel radix sort.** LSD radix sort of (depth, id) pairs with per-block histograms,
       replacing the serial `std::sort`. *Test:* same output as `std::stable_sort` with duplicate
       keys, at 1, 2 and 8 threads. *Measure:* sort time and forward time, before and after.
 - [ ] **Parallel tile binning.** Per-block tile counts, a prefix sum, then a scatter that keeps
