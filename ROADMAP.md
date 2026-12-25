@@ -24,7 +24,7 @@ Rules for every step:
 - [x] **Parallel radix sort.** LSD radix sort of (depth, id) pairs with per-block histograms,
       replacing the serial `std::sort`. *Test:* same output as `std::stable_sort` with duplicate
       keys, at 1, 2 and 8 threads. *Measure:* sort time and forward time, before and after.
-- [ ] **Parallel tile binning.** Per-block tile counts, a prefix sum, then a scatter that keeps
+- [x] **Parallel tile binning.** Per-block tile counts, a prefix sum, then a scatter that keeps
       depth order. *Test:* `tile_offset` and `tile_list` equal the serial version's at every
       thread count. *Measure:* `make bench`, before and after.
 

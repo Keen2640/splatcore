@@ -44,6 +44,7 @@ include/splat/
   scene.hpp         Gaussians (structure of arrays), pinhole camera, image
   rasterizer.hpp    forward, expected depth, backward (templated: float or double)
   radix_sort.hpp    parallel, stable LSD radix sort for the depth sort
+  tile_binning.hpp  parallel, order-preserving binning of Gaussians into tiles
   thread_pool.hpp   persistent pool, dynamic-chunk parallel_for
   optim.hpp         Adam with per-group learning rates, L1 loss, PSNR
   synthetic.hpp     procedural scenes and camera rigs
@@ -57,8 +58,9 @@ web/                        WebGL2 viewer (index.html, viewer.js, data/)
 **Forward pass.** Each Gaussian has a mean, log-scales, a quaternion, an opacity logit and
 color logits. Projection builds the 3D covariance `R S Sᵀ Rᵀ`, maps it through the
 perspective Jacobian to a 2D covariance (EWA splatting), adds a 0.3 px low-pass, and inverts
-it to a conic. Gaussians are depth-sorted once with a parallel radix sort, then binned into
-16 x 16 pixel tiles in CSR form, so every tile's list comes out sorted front to back. Each tile composites its pixels
+it to a conic. Gaussians are depth-sorted once with a parallel radix sort, then binned in
+parallel into 16 x 16 pixel tiles in CSR form, so every tile's list comes out sorted front to back.
+Each tile composites its pixels
 front to back and stops when transmittance drops below 1e-4. Projection and rasterization run
 as parallel tasks, one per Gaussian and one per tile, so each maps directly onto a GPU kernel.
 
@@ -144,9 +146,8 @@ similar.
 
 Scaling flattens past 4 threads because the efficiency cores are slower, and at 500k Gaussians
 the single-threaded global sort and tile binning become the bottleneck. Both are the first
-targets below. The table was measured with the old `std::sort`; the sort is now a parallel
-radix sort (see the [engineering log](docs/ENGINEERING_LOG.md)) and the M3 has not been
-re-measured.
+targets below. The table was measured with the old serial sort and binning. Both are now parallel (see the
+[engineering log](docs/ENGINEERING_LOG.md)) and the M3 has not been re-measured.
 
 ## Roadmap
 
@@ -156,7 +157,7 @@ against it. [ROADMAP.md](ROADMAP.md) breaks these into small, testable steps.
 - [x] Differentiable tile rasterizer, gradient-checked
 - [x] Trainer with held-out color and depth evaluation
 - [x] Benchmark and browser viewer with training replay
-- [ ] Parallel radix sort and binning on the CPU (fixes the 500k scaling)
+- [x] Parallel radix sort and binning on the CPU
 - [ ] Adaptive density control (clone, split, prune) and spherical-harmonic color
 - [ ] D-SSIM loss term, as in the original 3D Gaussian Splatting method
 - [ ] Metal compute port of forward and backward, validated against this reference

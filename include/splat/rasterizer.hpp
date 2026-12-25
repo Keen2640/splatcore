@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <numeric>
 #include <type_traits>
 #include <vector>
 
@@ -22,6 +21,7 @@
 #include "radix_sort.hpp"
 #include "scene.hpp"
 #include "thread_pool.hpp"
+#include "tile_binning.hpp"
 
 namespace splat {
 
@@ -55,9 +55,10 @@ template <class T> struct ForwardState {
   std::vector<uint32_t> n_contrib;     // per-pixel number of list entries walked
   int tiles_x = 0, tiles_y = 0;
   std::size_t num_visible = 0;
-  // Depth-sort buffers, kept so repeated renders do not reallocate them.
+  // Sort and binning buffers, kept so repeated renders do not reallocate them.
   using DepthKey = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
   std::vector<SortItem<DepthKey>> sort_items, sort_scratch;
+  std::vector<uint32_t> bin_cursor;
 };
 
 namespace detail {
@@ -176,8 +177,8 @@ void render_forward(const Gaussians<T>& g, const Camera<T>& cam, const RasterSet
   }, 256);
 
   // 2. Global depth sort of visible Gaussians (equal depths keep id order),
-  //    then stable CSR binning, so each tile's list comes out already sorted
-  //    front to back.
+  //    then stable parallel binning, so each tile's list comes out already
+  //    sorted front to back.
   st.sort_items.clear();
   st.sort_items.reserve(n);
   for (std::size_t i = 0; i < n; ++i)
@@ -185,21 +186,7 @@ void render_forward(const Gaussians<T>& g, const Camera<T>& cam, const RasterSet
   st.num_visible = st.sort_items.size();
   radix_sort(st.sort_items, st.sort_scratch, pool);
 
-  st.tile_offset.assign(num_tiles + 1, 0);
-  for (const auto& item : st.sort_items) {
-    const auto& p = st.proj[item.id];
-    for (int ty = p.ty0; ty < p.ty1; ++ty)
-      for (int tx = p.tx0; tx < p.tx1; ++tx) ++st.tile_offset[ty * st.tiles_x + tx + 1];
-  }
-  for (int t = 0; t < num_tiles; ++t) st.tile_offset[t + 1] += st.tile_offset[t];
-  st.tile_list.resize(st.tile_offset[num_tiles]);
-  std::vector<uint32_t> cursor(st.tile_offset.begin(), st.tile_offset.end() - 1);
-  for (const auto& item : st.sort_items) {
-    const uint32_t id = item.id;
-    const auto& p = st.proj[id];
-    for (int ty = p.ty0; ty < p.ty1; ++ty)
-      for (int tx = p.tx0; tx < p.tx1; ++tx) st.tile_list[cursor[ty * st.tiles_x + tx]++] = id;
-  }
+  bin_tiles(st.proj, st.sort_items, st.tiles_x, st.tiles_y, pool, st.tile_offset, st.tile_list, st.bin_cursor);
 
   // 3. Rasterize: one task per tile, one sequential loop per pixel.
   out = Image<T>(W, H);

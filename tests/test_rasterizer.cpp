@@ -2,6 +2,7 @@
 //  * forward: closed-form single-Gaussian cases, background, occlusion order
 //  * determinism across thread counts
 //  * radix depth sort: same result as std::stable_sort
+//  * tile binning: same lists as a serial reference
 //  * backward: central finite differences in double precision for every
 //    parameter of every Gaussian in a multi-tile scene with overlaps
 #include <algorithm>
@@ -183,6 +184,50 @@ static void test_depth_ties() {
   CHECK(ordered, "tile list out of order");
 }
 
+static void test_tile_binning() {
+  std::printf("[bin] parallel binning matches a serial reference at 1, 2, 3 and 8 threads\n");
+  struct Box { int tx0, ty0, tx1, ty1; };
+  const int tiles_x = 13, tiles_y = 9;
+  std::mt19937 rng(17);
+  for (std::size_t n : {0u, 1u, 7u, 1000u, 100003u}) {
+    // Boxes of 1 to 4 tiles a side, clipped to the screen; ids in a shuffled
+    // order, standing in for the depth order.
+    std::vector<Box> boxes(n);
+    std::vector<SortItem<uint32_t>> sorted(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      Box& b = boxes[i];
+      b.tx0 = int(rng() % tiles_x);
+      b.ty0 = int(rng() % tiles_y);
+      b.tx1 = std::min(tiles_x, b.tx0 + 1 + int(rng() % 4));
+      b.ty1 = std::min(tiles_y, b.ty0 + 1 + int(rng() % 4));
+      sorted[i] = {0, uint32_t(i)};
+    }
+    std::shuffle(sorted.begin(), sorted.end(), rng);
+
+    std::vector<uint32_t> want_offset{0}, want_list;
+    for (int ty = 0; ty < tiles_y; ++ty)
+      for (int tx = 0; tx < tiles_x; ++tx) {
+        for (const auto& item : sorted) {
+          const Box& b = boxes[item.id];
+          if (tx >= b.tx0 && tx < b.tx1 && ty >= b.ty0 && ty < b.ty1) want_list.push_back(item.id);
+        }
+        want_offset.push_back(uint32_t(want_list.size()));
+      }
+
+    // Reused across calls on purpose, to catch stale contents.
+    std::vector<uint32_t> offset, list, cursor;
+    for (unsigned threads : {1u, 2u, 3u, 8u}) {
+      ThreadPool pool(threads);
+      // min_block 1 forces one block per thread; the default is what render uses.
+      for (std::size_t min_block : {std::size_t(1), std::size_t(1) << 14}) {
+        bin_tiles(boxes, sorted, tiles_x, tiles_y, pool, offset, list, cursor, min_block);
+        CHECK(offset == want_offset && list == want_list, "n=%zu threads=%u min_block=%zu differs from serial", n,
+              threads, min_block);
+      }
+    }
+  }
+}
+
 // L = sum(w * image) for fixed random w, so dL/dimage = w exactly.
 static double weighted_loss(const Gaussians<double>& g, const Camera<double>& cam, const RasterSettings<double>& rs,
                             ThreadPool& pool, const std::vector<double>& w) {
@@ -253,6 +298,7 @@ int main() {
   test_thread_determinism();
   test_radix_sort();
   test_depth_ties();
+  test_tile_binning();
   test_gradients_finite_difference();
   if (g_failures) {
     std::printf("\n%d check(s) FAILED\n", g_failures);

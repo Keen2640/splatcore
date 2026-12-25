@@ -1,5 +1,42 @@
 # Engineering log
 
+## 2026-12-25: parallel tile binning
+
+**Done.** `bin_tiles` (`tile_binning.hpp`) replaces the serial count, prefix sum and scatter.
+Each block of the depth-sorted input counts its entries per tile, a prefix sum over (tile, block)
+gives every block its own write positions, and the blocks scatter without locks. The tests
+compare `tile_offset` and `tile_list` with a brute-force serial reference at 1, 2, 3 and 8
+threads. Scenes under 32,768 visible Gaussians stay on one thread.
+
+**Checked.** Trainers built with `-ffp-contract=off` from the commit before and after, 300 steps
+with `--threads 1`: the splat files, timeline and test views are byte-identical, and the logged
+losses and scores match (only timings differ). A full `./build/train` gave held-out PSNR
+30.46 dB before and after, depth AbsRel 0.0097 and 0.0098; multi-threaded training is not
+bit-reproducible (see below). `web/data` was not regenerated.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.30 GHz, GCC 13.3.0), not the Apple
+M3. Binning alone, `./build/bench`, median of five runs, ms. One thread is the same serial
+algorithm as before.
+
+| Gaussians | tile entries | 1 thread | 4 threads |
+|---:|---:|---:|---:|
+| 10,000 | 74,303 | 0.29 | 0.28 |
+| 100,000 | 345,347 | 3.13 | 1.44 |
+| 500,000 | 1,236,453 | 24.4 | 7.7 |
+
+Whole forward pass, 4 threads, ms: the previous commit against this one, five alternating runs.
+
+| Gaussians | before, median (range) | after, median (range) |
+|---:|---:|---:|
+| 10,000 | 43 (43 to 60) | 43 (43 to 55) |
+| 100,000 | 161 (143 to 170) | 166 (140 to 179) |
+| 500,000 | 462 (378 to 472) | 425 (352 to 450) |
+
+**What did not improve.** The forward pass shows no clear gain: binning saves about 17 ms of
+roughly 450 at 500k, less than this VM's run-to-run spread. A first set of three runs even had
+the new build slower at 500k (465 against 421 ms), which five more runs did not reproduce. Most
+of the remaining forward time is outside sorting and binning.
+
 ## 2026-12-24: parallel radix sort for the depth sort
 
 **Done.** `radix_sort.hpp`: a stable LSD radix sort of (depth key, id) pairs, 8 bits per pass,

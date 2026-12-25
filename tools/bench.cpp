@@ -1,7 +1,7 @@
 // Rasterizer latency benchmark: forward and backward time at 640x480 across
 // scene sizes and thread counts. Reports the median of several runs after a
-// warm-up, and prints a markdown table. A second table times the depth sort on
-// its own against std::sort.
+// warm-up, and prints a markdown table. Two more tables time the depth sort (against
+// std::sort) and the tile binning on their own.
 //
 //   ./build/bench [--runs 9] [--width 640] [--height 480]
 #include <algorithm>
@@ -23,6 +23,12 @@ using Clock = std::chrono::steady_clock;
 static double median(std::vector<double> v) {
   std::sort(v.begin(), v.end());
   return v[v.size() / 2];
+}
+
+// Random Gaussians, keeping screen coverage roughly constant as n grows.
+static Gaussians<float> bench_scene(std::size_t n) {
+  const float scale = 0.03f * std::cbrt(10000.0f / float(n));
+  return random_gaussians<float>(n, 1.2f, scale, 123);
 }
 
 // Depth sort alone, on random depths. The copy of the input is not timed.
@@ -61,6 +67,29 @@ static void bench_sort(const std::vector<std::size_t>& sizes, const std::vector<
   }
 }
 
+// Tile binning alone, on the scenes of the first table. Sorting is not timed.
+// With one thread bin_tiles is the serial count, prefix sum and scatter.
+static void bench_binning(const std::vector<std::size_t>& sizes, const std::vector<unsigned>& threads, int runs,
+                          const Camera<float>& cam) {
+  std::printf("\n| Gaussians | tile entries | threads | binning ms |\n|---:|---:|---:|---:|\n");
+  for (std::size_t n : sizes) {
+    ThreadPool setup;
+    Image<float> img;
+    ForwardState<float> st;
+    render_forward(bench_scene(n), cam, RasterSettings<float>{}, setup, img, st);
+    for (unsigned t : threads) {
+      ThreadPool pool(t);
+      std::vector<double> ms;
+      for (int r = 0; r < runs; ++r) {
+        auto t0 = Clock::now();
+        bin_tiles(st.proj, st.sort_items, st.tiles_x, st.tiles_y, pool, st.tile_offset, st.tile_list, st.bin_cursor);
+        ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+      }
+      std::printf("| %zu | %zu | %u | %.2f |\n", n, st.tile_list.size(), t, median(ms));
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   int runs = 9, W = 640, H = 480;
   for (int i = 1; i + 1 < argc; i += 2) {
@@ -80,9 +109,7 @@ int main(int argc, char** argv) {
   std::printf("| Gaussians | threads | forward ms | backward ms | fwd+bwd ms | speedup vs 1 thread |\n");
   std::printf("|---:|---:|---:|---:|---:|---:|\n");
   for (std::size_t n : sizes) {
-    // Keep screen coverage roughly constant as n grows.
-    const float scale = 0.03f * std::cbrt(10000.0f / float(n));
-    Gaussians<float> g = random_gaussians<float>(n, 1.2f, scale, 123);
+    Gaussians<float> g = bench_scene(n);
     Image<float> dimg(W, H);
     for (std::size_t i = 0; i < dimg.data.size(); ++i) dimg.data[i] = (i % 7) * 1e-3f - 3e-3f;
     double base = 0;
@@ -110,5 +137,6 @@ int main(int argc, char** argv) {
     }
   }
   bench_sort(sizes, threads, runs);
+  bench_binning(sizes, threads, runs, cam);
   return 0;
 }
