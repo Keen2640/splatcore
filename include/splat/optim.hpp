@@ -3,6 +3,7 @@
 #include <cmath>
 #include <vector>
 
+#include "prune.hpp"
 #include "scene.hpp"
 
 namespace splat {
@@ -21,6 +22,12 @@ class Adam {
     t_ = 0;
   }
   void set_mean_lr(float lr) { lr_.mean = lr; }
+  // Call with the same `keep` as compact() on the parameters, so survivor j
+  // keeps its own moments. The step count t_ (bias correction) is unchanged.
+  void compact(const std::vector<uint32_t>& keep) {
+    splat::compact(m_, keep);
+    splat::compact(v_, keep);
+  }
 
   void step(Gaussians<float>& p, const Gaussians<float>& grad) {
     ++t_;

@@ -45,9 +45,11 @@ include/splat/
   rasterizer.hpp    forward, expected depth, backward (templated: float or double)
   thread_pool.hpp   persistent pool, dynamic-chunk parallel_for
   optim.hpp         Adam with per-group learning rates, L1 loss, PSNR
+  prune.hpp         drop faint or oversized Gaussians, compact parameters and moments
   synthetic.hpp     procedural scenes and camera rigs
   io.hpp            PPM, the common 32-byte .splat format, timeline snapshots
 tests/test_rasterizer.cpp   closed-form, occlusion, determinism and gradient checks
+tests/test_pruning.cpp      pruning selection, unchanged images, Adam state
 tools/train.cpp             trainer + held-out evaluation + viewer export
 tools/bench.cpp             latency and thread-scaling benchmark
 web/                        WebGL2 viewer (index.html, viewer.js, data/)

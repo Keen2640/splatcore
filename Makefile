@@ -10,7 +10,7 @@ BIN      := build
 # Override it with `make CXX=clang++`.
 SAN_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
 
-all: $(BIN)/test_rasterizer $(BIN)/bench $(BIN)/train
+all: $(BIN)/test_rasterizer $(BIN)/test_pruning $(BIN)/bench $(BIN)/train
 
 $(BIN)/%: tests/%.cpp $(HEADERS) | $(BIN)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@ $(LDFLAGS)
@@ -21,8 +21,9 @@ $(BIN)/%: tools/%.cpp $(HEADERS) | $(BIN)
 $(BIN):
 	mkdir -p $(BIN)
 
-test: $(BIN)/test_rasterizer
+test: $(BIN)/test_rasterizer $(BIN)/test_pruning
 	$(BIN)/test_rasterizer
+	$(BIN)/test_pruning
 
 # A few training steps on a tiny scene. It checks that the trainer and its file
 # export run; the scores it prints mean nothing.

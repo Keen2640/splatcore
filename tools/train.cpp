@@ -5,7 +5,10 @@
 //
 //   ./build/train [--iters 3000] [--n 8000] [--width 256] [--height 192]
 //                 [--views 48] [--test-views 8] [--threads 0] [--seed 1]
-//                 [--out out]
+//                 [--out out] [--prune-alpha 0] [--prune-scale 0]
+//
+// --prune-alpha or --prune-scale prunes the finished model (after every file is
+// written) and prints the Gaussian count and held-out scores after pruning.
 //
 // It also writes the training timeline (all Gaussians at ~24 iterations) and
 // a JSON manifest that the web viewer in web/ plays back.
@@ -32,6 +35,7 @@ struct Args {
   int iters = 3000, n = 8000, width = 256, height = 192, views = 48, test_views = 8, threads = 0;
   uint32_t seed = 1;
   std::string out = "out";
+  float prune_alpha = 0, prune_scale = 0;  // 0 = off
 };
 
 static Args parse(int argc, char** argv) {
@@ -48,6 +52,8 @@ static Args parse(int argc, char** argv) {
     else if (k == "--threads") a.threads = std::atoi(v);
     else if (k == "--seed") a.seed = uint32_t(std::atoi(v));
     else if (k == "--out") a.out = v;
+    else if (k == "--prune-alpha") a.prune_alpha = float(std::atof(v));
+    else if (k == "--prune-scale") a.prune_scale = float(std::atof(v));
     else { std::fprintf(stderr, "unknown flag %s\n", k.c_str()); std::exit(2); }
   }
   return a;
@@ -280,5 +286,34 @@ int main(int argc, char** argv) {
   std::fclose(m);
   std::printf("wrote %s/{manifest.json, timeline.bin, ground_truth.bin, trained.splat, test_view_*.ppm, "
               "train_log.csv}\n", args.out.c_str());
+
+  if (args.prune_alpha > 0 || args.prune_scale > 0) {
+    // Median over 9 passes of the mean forward time per held-out view.
+    auto forward_ms = [&] {
+      std::vector<double> ms;
+      for (int r = 0; r < 9; ++r) {
+        const auto a = Clock::now();
+        for (auto& c : test_cams) render_forward(g, c, rs, pool, img, st);
+        ms.push_back(1e3 * std::chrono::duration<double>(Clock::now() - a).count() / test_cams.size());
+      }
+      std::sort(ms.begin(), ms.end());
+      return ms[ms.size() / 2];
+    };
+    const double ms_before = forward_ms();
+    std::vector<Image<float>> before;
+    for (auto& c : test_cams) before.push_back(render_full(g, c).img);
+    const auto keep = prune_keep(g, PruneSettings<float>{args.prune_alpha, args.prune_scale});
+    const std::size_t n_before = g.size();
+    compact(g, keep);
+    opt.compact(keep);
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < test_cams.size(); ++i) changed += render_full(g, test_cams[i]).img.data != before[i].data;
+    const ViewScore s = evaluate(nullptr);
+    std::printf("prune (min opacity %g, max scale %g): %zu -> %zu Gaussians | held-out PSNR %.3f -> %.3f dB | "
+                "depth AbsRel %.5f -> %.5f | %zu of %zu held-out images changed | forward %.2f -> %.2f ms\n",
+                args.prune_alpha, args.prune_scale, n_before, g.size(), final_score.psnr, s.psnr,
+                final_score.abs_rel, s.abs_rel, changed, test_cams.size(),
+                ms_before, forward_ms());
+  }
   return 0;
 }
