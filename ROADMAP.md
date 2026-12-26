@@ -30,7 +30,7 @@ Rules for every step:
 
 ## 2. Adaptive density control
 
-- [ ] **Pruning.** Drop nearly transparent and oversized Gaussians, compacting parameters and
+- [x] **Pruning.** Drop nearly transparent and oversized Gaussians, compacting parameters and
       Adam moments together. *Test:* removing Gaussians with opacity below `min_alpha` leaves the
       image bit-identical; each survivor keeps its own moments.
 - [ ] **Clone.** Accumulate screen-space position gradients per Gaussian and duplicate small ones
