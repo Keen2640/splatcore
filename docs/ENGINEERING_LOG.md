@@ -56,3 +56,31 @@ views.
 - The trained `.splat` export already skips opacity below 0.02.
 - `make all test smoke` passes with GCC and Clang, `make sanitize` with GCC. `web/data` was not
   regenerated.
+
+## 2026-12-27: cloning
+
+**Done.** `densify.hpp` keeps a per-Gaussian mean of the screen-space position gradient length,
+selects small Gaussians above a threshold and appends copies of them. `render_backward` can now
+return `dL/du, dL/dv`, and `Adam::extend` gives clones zero moments. The trainer does not call any
+of this yet: a changing Gaussian count needs the schedule and timeline format from a later step.
+
+**Choices.** The gradient is rescaled to normalized device coordinates, as in 3D Gaussian
+Splatting, so a threshold does not depend on resolution. The default 2e-4 is the paper's value and
+is not tuned here. Cloning is not image-preserving: two copies with alpha `a` composite to
+`1 - (1 - a)^2`, and a test pins that down.
+
+**Broke.** A new test first required identical parameter gradients from two backward passes on 4
+threads, and failed. 194 of 200 repeated pairs differed, by at most 6e-14 in double, because
+per-thread buffers are summed in scheduling order; on 1 thread none differed. The test now uses 1
+thread.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.80 GHz, GCC 13.3.0), not the Apple
+M3:
+
+- `make test`: screen-space gradient against central finite differences in double, 48 values,
+  relative L2 error 3.09e-08.
+- `make all test smoke` passes with GCC and Clang, `make sanitize` with GCC (Clang's ASan runtime
+  is not installed on this VM; CI runs that job). The densify and pruning tests pass under
+  ThreadSanitizer.
+- No training or speed numbers, since training does not use cloning yet. `web/data` was not
+  regenerated.

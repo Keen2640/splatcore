@@ -270,11 +270,12 @@ void render_depth(const Camera<T>& cam, const RasterSettings<T>& rs, ThreadPool&
 // ---------------------------------------------------------------------------
 // Given dL/dImage, accumulates dL/dParams into `grad` (which is resized and
 // zeroed). Screen-space gradients are first accumulated into per-thread
-// buffers (the CPU analogue of atomicAdd), then reduced.
+// buffers (the CPU analogue of atomicAdd), then reduced. If `screen_grad` is
+// given, it receives dL/du and dL/dv (2N values, pixel units) for densification.
 template <class T>
 void render_backward(const Gaussians<T>& g, const Camera<T>& cam, const RasterSettings<T>& rs,
                      ThreadPool& pool, const ForwardState<T>& st, const Image<T>& dL_dimg,
-                     Gaussians<T>& grad) {
+                     Gaussians<T>& grad, std::vector<T>* screen_grad = nullptr) {
   const std::size_t n = g.size();
   const int W = cam.width, H = cam.height;
   constexpr int kStride = 9;  // du dv da db dc dopacity dr dg db
@@ -327,6 +328,7 @@ void render_backward(const Gaussians<T>& g, const Camera<T>& cam, const RasterSe
   });
 
   grad.resize(n);
+  if (screen_grad) screen_grad->assign(2 * n, T(0));
   pool.parallel_for(n, [&](std::size_t i, unsigned) {
     const auto& p = st.proj[i];
     if (!p.valid) return;
@@ -334,6 +336,10 @@ void render_backward(const Gaussians<T>& g, const Camera<T>& cam, const RasterSe
     for (unsigned t = 0; t < nt; ++t)
       for (int k = 0; k < kStride; ++k) s[k] += buf[t][i * kStride + k];
     const T dL_du = s[0], dL_dv = s[1];
+    if (screen_grad) {
+      (*screen_grad)[2 * i] = dL_du;
+      (*screen_grad)[2 * i + 1] = dL_dv;
+    }
 
     // Activations.
     grad.opacity_logit[i] = s[5] * p.opacity * (T(1) - p.opacity);

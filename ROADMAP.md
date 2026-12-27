@@ -33,7 +33,7 @@ Rules for every step:
 - [x] **Pruning.** Drop nearly transparent and oversized Gaussians, compacting parameters and
       Adam moments together. *Test:* removing Gaussians with opacity below `min_alpha` leaves the
       image bit-identical; each survivor keeps its own moments.
-- [ ] **Clone.** Accumulate screen-space position gradients per Gaussian and duplicate small ones
+- [x] **Clone.** Accumulate screen-space position gradients per Gaussian and duplicate small ones
       above a threshold. *Test:* the statistic matches finite differences; clones copy parameters
       and start with zero moments.
 - [ ] **Split.** Replace large high-gradient Gaussians with two smaller ones sampled from the

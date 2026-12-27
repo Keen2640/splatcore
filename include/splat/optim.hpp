@@ -3,6 +3,7 @@
 #include <cmath>
 #include <vector>
 
+#include "densify.hpp"
 #include "prune.hpp"
 #include "scene.hpp"
 
@@ -27,6 +28,13 @@ class Adam {
   void compact(const std::vector<uint32_t>& keep) {
     splat::compact(m_, keep);
     splat::compact(v_, keep);
+  }
+
+  // Call after append_copies() on the parameters. New Gaussians start with zero
+  // moments; t_ is shared, so their first steps use the current bias correction.
+  void extend(std::size_t count) {
+    append_zeros(m_, count);
+    append_zeros(v_, count);
   }
 
   void step(Gaussians<float>& p, const Gaussians<float>& grad) {
