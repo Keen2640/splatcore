@@ -84,3 +84,26 @@ M3:
   ThreadSanitizer.
 - No training or speed numbers, since training does not use cloning yet. `web/data` was not
   regenerated.
+
+## 2026-12-28: splitting
+
+**Done.** `split_select` picks large Gaussians above the gradient threshold, and `append_children`
+replaces each with two whose means are sampled from the parent and whose axes are 1.6 times
+smaller. It reuses `append_copies`, `Adam::extend` and `compact`, so children start with zero
+moments and survivors keep theirs. The trainer does not call it yet.
+
+**Choices.** A child mean is `mu + R (scale * z)`, with `z` standard normal, so it has the
+parent's covariance `R S S^T R^T` without a matrix factorization. The split and clone size limits
+are both 0.02, so no Gaussian gets both. The 1.6 factor is from the 3D Gaussian Splatting paper
+and is not tuned here. Splitting changes the image. `std::normal_distribution` differs between
+standard libraries, so one seed need not give the same children on macOS and Linux.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.30 GHz, GCC 13.3.0), not the Apple
+M3:
+
+- `make test`: 40,000 children of an anisotropic, rotated parent have a mean offset of 0.0039
+  (as a fraction of the longest axis) and a largest covariance error of 0.0055 (as a fraction of
+  its square). The bounds, 0.02 and 0.03, were set from the sampling error before running.
+- `make all test smoke` passes with GCC and Clang, `make sanitize` with GCC. The densify tests
+  pass under ThreadSanitizer.
+- No training or speed numbers. `web/data` was not regenerated.

@@ -36,7 +36,7 @@ Rules for every step:
 - [x] **Clone.** Accumulate screen-space position gradients per Gaussian and duplicate small ones
       above a threshold. *Test:* the statistic matches finite differences; clones copy parameters
       and start with zero moments.
-- [ ] **Split.** Replace large high-gradient Gaussians with two smaller ones sampled from the
+- [x] **Split.** Replace large high-gradient Gaussians with two smaller ones sampled from the
       parent. *Test:* over many samples the children's means follow the parent's covariance.
 - [ ] **Changing counts in the trainer and viewer.** Opacity reset, a densification schedule, and
       a timeline format that allows the count to change (snapshots now assume it is fixed).

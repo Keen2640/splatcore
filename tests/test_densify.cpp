@@ -1,5 +1,6 @@
-// Cloning tests: the screen-space gradient behind the densification statistic,
-// which Gaussians get selected, and what a clone and its optimizer state hold.
+// Densification tests: the screen-space gradient behind the statistic, which
+// Gaussians get cloned or split, where split children land, and what the new
+// Gaussians and their optimizer state hold.
 #include <algorithm>
 #include <cstdio>
 #include <numeric>
@@ -200,12 +201,127 @@ static void test_clone_raises_opacity() {
   CHECK(std::fabs(img.data[c] - (1 - 0.4 * 0.4) * 0.9) < 1e-12, "cloned %g", img.data[c]);
 }
 
+static void test_split_selection() {
+  std::printf("[split] large high-gradient Gaussians, never the ones cloning takes\n");
+  Gaussians<double> g;
+  g.resize(5);
+  for (auto& s : g.log_scale) s = std::log(0.01);
+  g.log_scale[3 * 1 + 2] = std::log(0.5);
+  g.log_scale[3 * 2 + 1] = std::log(0.5);
+  g.log_scale[3 * 3 + 0] = std::log(0.5);
+  DensityStats stats;
+  stats.reset(5);
+  stats.sum = {2.0, 2.0, 0.9, 0.0, 2.0};
+  stats.views = {1, 1, 1, 0, 1};
+  CHECK((split_select(g, stats, {1.0, 0.02, 1.6}) == std::vector<uint32_t>{1}), "split selection");
+  CHECK((clone_select(g, stats, {1.0, 0.02}) == std::vector<uint32_t>{0, 4}), "clone selection");
+}
+
+// Split 20,000 identical parents and compare the 40,000 child offsets with the
+// parent's mean and covariance. The standard error of a covariance entry is at
+// most sqrt(2 / 40000) = 0.7% of the largest variance; the bound is 3%.
+static void test_split_children_follow_parent() {
+  std::printf("[split] child means follow the parent's covariance\n");
+  const std::size_t n = 20000;
+  const Vec3<double> mu{0.3, -0.2, 2.0}, scale{0.4, 0.15, 0.05};
+  const Vec4<double> q{1.8, 0.6, -0.8, 0.4};  // deliberately not unit length
+  Gaussians<double> g;
+  g.resize(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    for (int k = 0; k < 3; ++k) {
+      g.mean[3 * i + k] = mu[k];
+      g.log_scale[3 * i + k] = std::log(scale[k]);
+    }
+    g.quat[4 * i] = q.w; g.quat[4 * i + 1] = q.x; g.quat[4 * i + 2] = q.y; g.quat[4 * i + 3] = q.z;
+  }
+  std::vector<uint32_t> ids(n);
+  std::iota(ids.begin(), ids.end(), 0u);
+  std::mt19937 rng(11);
+  const auto keep = append_children(g, ids, rng);
+  compact(g, keep);
+  CHECK(g.size() == 2 * n, "size %zu", g.size());
+
+  const double norm = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+  const Mat3<double> R = quat_to_mat(Vec4<double>{q.w / norm, q.x / norm, q.y / norm, q.z / norm});
+  Mat3<double> M;
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) M[r][c] = R[r][c] * scale[c];
+  const Mat3<double> expected = M * transpose(M);
+
+  double mean[3] = {0, 0, 0};
+  Mat3<double> cov;
+  for (std::size_t i = 0; i < g.size(); ++i) {
+    double d[3];
+    for (int k = 0; k < 3; ++k) d[k] = g.mean[3 * i + k] - mu[k];
+    for (int r = 0; r < 3; ++r) {
+      mean[r] += d[r] / double(g.size());
+      for (int c = 0; c < 3; ++c) cov[r][c] += d[r] * d[c] / double(g.size());
+    }
+  }
+  double worst_mean = 0, worst_cov = 0;
+  for (int r = 0; r < 3; ++r) {
+    worst_mean = std::max(worst_mean, std::fabs(mean[r]) / scale.x);
+    for (int c = 0; c < 3; ++c)
+      worst_cov = std::max(worst_cov, std::fabs(cov[r][c] - expected[r][c]) / (scale.x * scale.x));
+  }
+  std::printf("  mean offset=%.4f of the longest axis, covariance error=%.4f of its square\n", worst_mean, worst_cov);
+  CHECK(worst_mean < 0.02, "mean offset %g", worst_mean);
+  CHECK(worst_cov < 0.03, "covariance error %g", worst_cov);
+}
+
+static void test_split_replaces_parent_and_adam_state() {
+  std::printf("[split] parents are replaced by smaller children with zero moments\n");
+  Gaussians<float> g = random_gaussians<float>(50, 1.0f, 0.06f, 5);
+  Gaussians<float> grad;
+  grad.resize(g.size());
+  for (auto* v : grad.groups())
+    for (auto& x : *v) x = 0.5f;
+  Adam opt(g);
+  opt.step(g, grad);
+  const Gaussians<float> before = g;
+  const Gaussians<float> m = opt.first_moment(), v = opt.second_moment();
+
+  const std::vector<uint32_t> ids{0, 7, 49};
+  std::mt19937 rng(3);
+  const auto keep = append_children(g, ids, rng);
+  opt.extend(2 * ids.size());
+  compact(g, keep);
+  opt.compact(keep);
+  CHECK(g.size() == 53, "size %zu", g.size());
+
+  // New layout: the 47 survivors in order, then both sets of 3 children.
+  std::vector<uint32_t> source;
+  for (uint32_t i = 0; i < 50; ++i)
+    if (i != 0 && i != 7 && i != 49) source.push_back(i);
+  const std::size_t survivors = source.size();
+  for (int copy = 0; copy < 2; ++copy) source.insert(source.end(), ids.begin(), ids.end());
+
+  for (int k = 0; k < 5; ++k) {
+    const std::size_t stride = before.groups()[k]->size() / before.size();
+    for (std::size_t j = 0; j < g.size(); ++j)
+      for (std::size_t c = 0; c < stride; ++c) {
+        const std::size_t at = j * stride + c, from = source[j] * stride + c;
+        const bool child = j >= survivors;
+        const float value = (*g.groups()[k])[at];
+        float want = (*before.groups()[k])[from];
+        if (child && k == 1) want -= std::log(1.6f);
+        if (child && k == 0) CHECK(value != want, "child was not moved");
+        else CHECK(std::fabs(value - want) < 1e-6f, "group %d entry %zu", k, at);
+        CHECK((*opt.first_moment().groups()[k])[at] == (child ? 0.0f : (*m.groups()[k])[from]), "first moment");
+        CHECK((*opt.second_moment().groups()[k])[at] == (child ? 0.0f : (*v.groups()[k])[from]), "second moment");
+      }
+  }
+}
+
 int main() {
   test_screen_gradient_finite_difference();
   test_statistic();
   test_selection();
   test_copies_and_adam_state();
   test_clone_raises_opacity();
+  test_split_selection();
+  test_split_children_follow_parent();
+  test_split_replaces_parent_and_adam_state();
   if (g_failures) {
     std::printf("\n%d check(s) FAILED\n", g_failures);
     return 1;
