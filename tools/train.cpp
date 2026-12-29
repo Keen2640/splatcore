@@ -5,7 +5,17 @@
 //
 //   ./build/train [--iters 3000] [--n 8000] [--width 256] [--height 192]
 //                 [--views 48] [--test-views 8] [--threads 0] [--seed 1]
-//                 [--out out]
+//                 [--out out] [--prune-alpha 0] [--prune-scale 0]
+//                 [--densify-every 0] [--densify-from 500] [--densify-until iters/2]
+//                 [--densify-grad 2e-4] [--max-n 100000] [--reset-opacity-every 0]
+//
+// --densify-every K > 0 clones, splits and prunes every K iterations between
+// --densify-from and --densify-until. --reset-opacity-every K lowers all
+// opacities every K iterations, also only before --densify-until. Both are off
+// by default.
+//
+// --prune-alpha or --prune-scale prunes the finished model (after every file is
+// written) and prints the Gaussian count and held-out scores after pruning.
 //
 // It also writes the training timeline (all Gaussians at ~24 iterations) and
 // a JSON manifest that the web viewer in web/ plays back.
@@ -17,9 +27,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <numeric>
 #include <random>
 #include <string>
 
+#include "splat/density_control.hpp"
 #include "splat/io.hpp"
 #include "splat/optim.hpp"
 #include "splat/rasterizer.hpp"
@@ -32,6 +44,9 @@ struct Args {
   int iters = 3000, n = 8000, width = 256, height = 192, views = 48, test_views = 8, threads = 0;
   uint32_t seed = 1;
   std::string out = "out";
+  float prune_alpha = 0, prune_scale = 0;  // 0 = off
+  int densify_every = 0, densify_from = 500, densify_until = -1, reset_opacity_every = 0;  // 0 = off
+  DensifySettings densify;
 };
 
 static Args parse(int argc, char** argv) {
@@ -48,6 +63,14 @@ static Args parse(int argc, char** argv) {
     else if (k == "--threads") a.threads = std::atoi(v);
     else if (k == "--seed") a.seed = uint32_t(std::atoi(v));
     else if (k == "--out") a.out = v;
+    else if (k == "--prune-alpha") a.prune_alpha = float(std::atof(v));
+    else if (k == "--prune-scale") a.prune_scale = float(std::atof(v));
+    else if (k == "--densify-every") a.densify_every = std::atoi(v);
+    else if (k == "--densify-from") a.densify_from = std::atoi(v);
+    else if (k == "--densify-until") a.densify_until = std::atoi(v);
+    else if (k == "--densify-grad") a.densify.grad_threshold = std::atof(v);
+    else if (k == "--max-n") a.densify.max_count = std::size_t(std::atoll(v));
+    else if (k == "--reset-opacity-every") a.reset_opacity_every = std::atoi(v);
     else { std::fprintf(stderr, "unknown flag %s\n", k.c_str()); std::exit(2); }
   }
   return a;
@@ -162,7 +185,7 @@ int main(int argc, char** argv) {
   if (snap_iters.back() != args.iters) snap_iters.push_back(args.iters);
   std::size_t next_snap = 0;
   FILE* timeline = std::fopen((args.out + "/timeline.bin").c_str(), "wb");
-  struct SnapInfo { int iter; ViewScore score; double l1; };
+  struct SnapInfo { int iter; ViewScore score; double l1; std::size_t count; };
   std::vector<SnapInfo> snaps;
 
   FILE* csv = std::fopen((args.out + "/train_log.csv").c_str(), "w");
@@ -177,6 +200,17 @@ int main(int argc, char** argv) {
   Gaussians<float> grad;
   double fwd_s = 0, bwd_s = 0, opt_s = 0, l1_window = 0, last_l1 = 0;
   int l1_count = 0;
+  // Density control. origin[i] is the index, in the last snapshot written, of
+  // the Gaussian that i is or descends from.
+  const bool densify = args.densify_every > 0;
+  const int densify_until = args.densify_until >= 0 ? args.densify_until : args.iters / 2;
+  DensityStats stats;
+  stats.reset(g.size());
+  std::vector<float> screen_grad;
+  std::vector<uint32_t> origin(g.size());
+  std::iota(origin.begin(), origin.end(), 0u);
+  std::mt19937 split_rng(args.seed + 2);
+  DensifyResult changes;
   const auto t0 = Clock::now();
   double eval_s = 0;
   for (int it = 0; it <= args.iters; ++it) {
@@ -190,9 +224,21 @@ int main(int argc, char** argv) {
       last_l1 = l1_loss(img, train_imgs[v], &dimg);
       l1_window += last_l1;
       ++l1_count;
-      render_backward(g, train_cams[v], rs, pool, st, dimg, grad);
+      render_backward(g, train_cams[v], rs, pool, st, dimg, grad, densify ? &screen_grad : nullptr);
       auto c = Clock::now();
       opt.step(g, grad);
+      if (densify && it <= densify_until) {
+        stats.add(st, screen_grad, args.width, args.height);
+        if (it >= args.densify_from && it % args.densify_every == 0) {
+          const DensifyResult r = densify_and_prune(g, opt, stats, origin, split_rng, args.densify);
+          changes.cloned += r.cloned;
+          changes.split += r.split;
+          changes.pruned += r.pruned;
+        }
+      }
+      // Not on the last densification iteration, so there is time to recover.
+      if (args.reset_opacity_every > 0 && it < densify_until && it % args.reset_opacity_every == 0)
+        reset_opacity(g, opt);
       auto d = Clock::now();
       fwd_s += std::chrono::duration<double>(b - a).count();
       bwd_s += std::chrono::duration<double>(c - b).count();
@@ -213,7 +259,10 @@ int main(int argc, char** argv) {
       }
       if (snap) {
         append_snapshot(timeline, g);
-        snaps.push_back({it, s, it ? last_l1 : 0.0});
+        if (densify && !snaps.empty()) append_sources(timeline, origin);
+        origin.resize(g.size());
+        std::iota(origin.begin(), origin.end(), 0u);
+        snaps.push_back({it, s, it ? last_l1 : 0.0, g.size()});
         ++next_snap;
       }
     }
@@ -224,6 +273,10 @@ int main(int argc, char** argv) {
   std::printf("\nper iteration: forward %.2f ms | backward %.2f ms | adam %.2f ms | total %.2f ms\n",
               1e3 * fwd_s / args.iters, 1e3 * bwd_s / args.iters, 1e3 * opt_s / args.iters,
               1e3 * total / args.iters);
+
+  if (densify || args.reset_opacity_every > 0)
+    std::printf("density control: %d -> %zu Gaussians | cloned %zu, split %zu, pruned %zu\n", args.n, g.size(),
+                changes.cloned, changes.split, changes.pruned);
 
   std::vector<ViewScore> per_view;
   const ViewScore final_score = evaluate(&per_view);
@@ -259,10 +312,12 @@ int main(int argc, char** argv) {
   std::fprintf(m, "\"final\":{\"psnr\":%.4f,\"depth_absrel\":%.5f,\"depth_delta105\":%.4f},\n",
                final_score.psnr, final_score.abs_rel, final_score.delta);
   std::fprintf(m, "\"snapshots\":[\n");
-  for (std::size_t i = 0; i < snaps.size(); ++i)
-    std::fprintf(m, "  {\"iter\":%d,\"psnr\":%.4f,\"depth_absrel\":%.5f,\"depth_delta105\":%.4f}%s\n",
-                 snaps[i].iter, snaps[i].score.psnr, snaps[i].score.abs_rel, snaps[i].score.delta,
-                 i + 1 < snaps.size() ? "," : "");
+  for (std::size_t i = 0; i < snaps.size(); ++i) {
+    std::fprintf(m, "  {\"iter\":%d,\"psnr\":%.4f,\"depth_absrel\":%.5f,\"depth_delta105\":%.4f", snaps[i].iter,
+                 snaps[i].score.psnr, snaps[i].score.abs_rel, snaps[i].score.delta);
+    if (densify) std::fprintf(m, ",\"count\":%zu", snaps[i].count);
+    std::fprintf(m, "}%s\n", i + 1 < snaps.size() ? "," : "");
+  }
   std::fprintf(m, "],\n\"train_cameras\":[\n");
   for (std::size_t i = 0; i < train_cams.size(); ++i) {
     std::fprintf(m, "  ");
@@ -280,5 +335,34 @@ int main(int argc, char** argv) {
   std::fclose(m);
   std::printf("wrote %s/{manifest.json, timeline.bin, ground_truth.bin, trained.splat, test_view_*.ppm, "
               "train_log.csv}\n", args.out.c_str());
+
+  if (args.prune_alpha > 0 || args.prune_scale > 0) {
+    // Median over 9 passes of the mean forward time per held-out view.
+    auto forward_ms = [&] {
+      std::vector<double> ms;
+      for (int r = 0; r < 9; ++r) {
+        const auto a = Clock::now();
+        for (auto& c : test_cams) render_forward(g, c, rs, pool, img, st);
+        ms.push_back(1e3 * std::chrono::duration<double>(Clock::now() - a).count() / test_cams.size());
+      }
+      std::sort(ms.begin(), ms.end());
+      return ms[ms.size() / 2];
+    };
+    const double ms_before = forward_ms();
+    std::vector<Image<float>> before;
+    for (auto& c : test_cams) before.push_back(render_full(g, c).img);
+    const auto keep = prune_keep(g, PruneSettings<float>{args.prune_alpha, args.prune_scale});
+    const std::size_t n_before = g.size();
+    compact(g, keep);
+    opt.compact(keep);
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < test_cams.size(); ++i) changed += render_full(g, test_cams[i]).img.data != before[i].data;
+    const ViewScore s = evaluate(nullptr);
+    std::printf("prune (min opacity %g, max scale %g): %zu -> %zu Gaussians | held-out PSNR %.3f -> %.3f dB | "
+                "depth AbsRel %.5f -> %.5f | %zu of %zu held-out images changed | forward %.2f -> %.2f ms\n",
+                args.prune_alpha, args.prune_scale, n_before, g.size(), final_score.psnr, s.psnr,
+                final_score.abs_rel, s.abs_rel, changed, test_cams.size(),
+                ms_before, forward_ms());
+  }
   return 0;
 }

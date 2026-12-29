@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "scene.hpp"
 
@@ -62,8 +63,10 @@ inline bool write_splat(const std::string& path, const Gaussians<float>& g, floa
 //   int16 log_scale[3] (value / kLogScaleRange * 32767)
 //   int8  quat[4]      (normalized, * 127)
 //   uint8 rgba[4]
-// Every snapshot stores all Gaussians in the same order, so the viewer can
-// interpolate between snapshots.
+// With a fixed count every snapshot stores all Gaussians in the same order, so
+// the viewer can interpolate between snapshots. When densification changes the
+// count, each snapshot after the first is followed by one int32 per Gaussian
+// (append_sources) and the manifest lists each snapshot's count.
 constexpr float kPosRange = 4.0f;
 constexpr float kLogScaleRange = 10.0f;
 constexpr int kSnapshotRecordBytes = 20;
@@ -90,6 +93,12 @@ inline void append_snapshot(FILE* f, const Gaussians<float>& g) {
     r[19] = (unsigned char)std::lround(sigmoid(g.opacity_logit[i]) * 255.0f);
   }
   std::fwrite(rec.data(), 1, rec.size(), f);
+}
+
+// source[i] is the index, in the previous snapshot, of the Gaussian that i is or
+// descends from.
+inline void append_sources(FILE* f, const std::vector<uint32_t>& source) {
+  std::fwrite(source.data(), sizeof(uint32_t), source.size(), f);
 }
 
 }  // namespace splat

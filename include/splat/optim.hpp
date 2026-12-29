@@ -3,6 +3,8 @@
 #include <cmath>
 #include <vector>
 
+#include "densify.hpp"
+#include "prune.hpp"
 #include "scene.hpp"
 
 namespace splat {
@@ -21,6 +23,19 @@ class Adam {
     t_ = 0;
   }
   void set_mean_lr(float lr) { lr_.mean = lr; }
+  // Call with the same `keep` as compact() on the parameters, so survivor j
+  // keeps its own moments. The step count t_ (bias correction) is unchanged.
+  void compact(const std::vector<uint32_t>& keep) {
+    splat::compact(m_, keep);
+    splat::compact(v_, keep);
+  }
+
+  // Call after append_copies() on the parameters. New Gaussians start with zero
+  // moments; t_ is shared, so their first steps use the current bias correction.
+  void extend(std::size_t count) {
+    append_zeros(m_, count);
+    append_zeros(v_, count);
+  }
 
   void step(Gaussians<float>& p, const Gaussians<float>& grad) {
     ++t_;

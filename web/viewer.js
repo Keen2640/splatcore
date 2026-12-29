@@ -71,17 +71,21 @@ async function fetchWithProgress(url, onProgress) {
 }
 
 // Decodes 20-byte records (see append_snapshot in io.hpp) into float arrays.
-function decodeSnapshots(buf, n, fmt) {
-  const recs = buf.byteLength / fmt.record_bytes;
-  const count = Math.round(recs / n);
+// `counts` is given when the number of Gaussians changes during training: each
+// snapshot after the first is then followed by one int32 source index per
+// Gaussian (see append_sources).
+function decodeSnapshots(buf, n, fmt, counts) {
+  const total = counts ? counts.length : Math.round(buf.byteLength / fmt.record_bytes / n);
   const i16 = new Int16Array(buf);
   const i8 = new Int8Array(buf);
   const u8 = new Uint8Array(buf);
   const snaps = [];
-  for (let s = 0; s < count; s++) {
+  let at = 0; // byte offset of the current snapshot
+  for (let s = 0; s < total; s++) {
+    if (counts) n = counts[s];
     const pos = new Float32Array(3 * n), ls = new Float32Array(3 * n), q = new Float32Array(4 * n), rgba = new Float32Array(4 * n);
     for (let i = 0; i < n; i++) {
-      const rec = s * n + i, b = rec * fmt.record_bytes, h = b >> 1;
+      const b = at + i * fmt.record_bytes, h = b >> 1;
       for (let k = 0; k < 3; k++) {
         pos[3 * i + k] = (i16[h + k] / 32767) * fmt.pos_range;
         ls[3 * i + k] = (i16[h + 3 + k] / 32767) * fmt.log_scale_range;
@@ -91,7 +95,10 @@ function decodeSnapshots(buf, n, fmt) {
       q[4 * i] = qw / ql; q[4 * i + 1] = qx / ql; q[4 * i + 2] = qy / ql; q[4 * i + 3] = qz / ql;
       for (let k = 0; k < 4; k++) rgba[4 * i + k] = u8[b + 16 + k] / 255;
     }
-    snaps.push({ pos, ls, q, rgba });
+    at += n * fmt.record_bytes;
+    let source = null;
+    if (counts && s > 0) { source = new Int32Array(buf, at, n); at += 4 * n; }
+    snaps.push({ n, pos, ls, q, rgba, source });
   }
   return snaps;
 }
@@ -261,7 +268,7 @@ class SplatSet {
     for (let i = n - 1; i >= 0; i--) this.order[--counts[keys[i]]] = i;
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.idxBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.order);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.order, 0, n);
   }
   draw(prog) {
     const gl = this.gl;
@@ -283,9 +290,12 @@ async function main() {
 
   const mb = (b) => (b / 1e6).toFixed(1);
   const manifest = await (await fetch('data/manifest.json')).json();
-  const n = manifest.num_gaussians;
+  // Snapshots carry a count only if training changed the number of Gaussians.
+  const counts = 'count' in manifest.snapshots[0] ? manifest.snapshots.map((s) => s.count) : null;
+  const n = counts ? Math.max(...counts) : manifest.num_gaussians; // buffer size
   let loaded = 0;
-  const totalGuess = n * manifest.format.record_bytes * (manifest.snapshots.length + 1);
+  const totalGuess = manifest.format.record_bytes * (manifest.num_gt_gaussians
+    + (counts ? counts.reduce((a, b) => a + b) : n * manifest.snapshots.length));
   const progress = (bytes) => {
     loaded = bytes;
     $('#load-bar').style.width = `${Math.min(100, (100 * loaded) / totalGuess)}%`;
@@ -294,7 +304,7 @@ async function main() {
   const tlBuf = await fetchWithProgress('data/timeline.bin', (got) => progress(got));
   const base = tlBuf.byteLength;
   const gtBuf = await fetchWithProgress('data/ground_truth.bin', (got) => progress(base + got));
-  const snaps = decodeSnapshots(tlBuf, n, manifest.format);
+  const snaps = decodeSnapshots(tlBuf, n, manifest.format, counts);
   const gtSnap = decodeSnapshots(gtBuf, manifest.num_gt_gaussians, manifest.format)[0];
 
   const splatProg = compile(gl, SPLAT_VS, SPLAT_FS);
@@ -315,17 +325,27 @@ async function main() {
     if (s === packedAt) return;
     packedAt = s;
     const i0 = Math.floor(s), i1 = Math.min(snaps.length - 1, i0 + 1), f = s - i0;
-    const A = snaps[i0], B = snaps[i1];
-    for (let i = 0; i < 3 * n; i++) { tmp.pos[i] = lerp(A.pos[i], B.pos[i], f); tmp.ls[i] = lerp(A.ls[i], B.ls[i], f); }
-    for (let i = 0; i < n; i++) {
-      const o = 4 * i;
-      const sgn = A.q[o] * B.q[o] + A.q[o + 1] * B.q[o + 1] + A.q[o + 2] * B.q[o + 2] + A.q[o + 3] * B.q[o + 3] < 0 ? -1 : 1;
+    // Exactly on a snapshot, show it as stored. In between, show the Gaussians of
+    // the later one, each starting from the one it came from: new ones grow out
+    // of their parent, and removed ones drop out at the start of the interval.
+    const A = snaps[i0], B = snaps[f > 0 ? i1 : i0];
+    const src = f > 0 ? B.source : null;
+    const m = B.n;
+    for (let i = 0; i < m; i++) {
+      const j = src ? src[i] : i;
+      for (let k = 0; k < 3; k++) {
+        tmp.pos[3 * i + k] = lerp(A.pos[3 * j + k], B.pos[3 * i + k], f);
+        tmp.ls[3 * i + k] = lerp(A.ls[3 * j + k], B.ls[3 * i + k], f);
+      }
+      const o = 4 * i, p = 4 * j;
+      const sgn = A.q[p] * B.q[o] + A.q[p + 1] * B.q[o + 1] + A.q[p + 2] * B.q[o + 2] + A.q[p + 3] * B.q[o + 3] < 0 ? -1 : 1;
       let l = 0;
-      for (let k = 0; k < 4; k++) { const v = lerp(A.q[o + k], sgn * B.q[o + k], f); tmp.q[o + k] = v; l += v * v; }
+      for (let k = 0; k < 4; k++) { const v = lerp(A.q[p + k], sgn * B.q[o + k], f); tmp.q[o + k] = v; l += v * v; }
       l = Math.sqrt(l) || 1;
-      for (let k = 0; k < 4; k++) { tmp.q[o + k] /= l; tmp.rgba[o + k] = lerp(A.rgba[o + k], B.rgba[o + k], f); }
+      for (let k = 0; k < 4; k++) { tmp.q[o + k] /= l; tmp.rgba[o + k] = lerp(A.rgba[p + k], B.rgba[o + k], f); }
     }
-    packState(pred.packed, n, tmp.pos, tmp.ls, tmp.q, tmp.rgba);
+    pred.n = m;
+    packState(pred.packed, m, tmp.pos, tmp.ls, tmp.q, tmp.rgba);
     pred.upload();
   }
 
@@ -556,7 +576,8 @@ async function main() {
     if (fpsAcc > 0.5) { $('#fps').textContent = `${Math.round(fpsN / fpsAcc)} frames per second`; fpsAcc = 0; fpsN = 0; }
 
     if (state.playing) {
-      state.t = Math.min(maxT, state.playFrom + ((now - state.playStart) / 1000) * (maxT / PLAY_SECONDS));
+      // A frame's timestamp can be earlier than the performance.now() taken in play().
+      state.t = clamp(state.playFrom + ((now - state.playStart) / 1000) * (maxT / PLAY_SECONDS), 0, maxT);
       if (state.t >= maxT) pause();
     }
     if (state.flight) {

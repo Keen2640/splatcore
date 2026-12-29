@@ -30,15 +30,15 @@ Rules for every step:
 
 ## 2. Adaptive density control
 
-- [ ] **Pruning.** Drop nearly transparent and oversized Gaussians, compacting parameters and
+- [x] **Pruning.** Drop nearly transparent and oversized Gaussians, compacting parameters and
       Adam moments together. *Test:* removing Gaussians with opacity below `min_alpha` leaves the
       image bit-identical; each survivor keeps its own moments.
-- [ ] **Clone.** Accumulate screen-space position gradients per Gaussian and duplicate small ones
+- [x] **Clone.** Accumulate screen-space position gradients per Gaussian and duplicate small ones
       above a threshold. *Test:* the statistic matches finite differences; clones copy parameters
       and start with zero moments.
-- [ ] **Split.** Replace large high-gradient Gaussians with two smaller ones sampled from the
+- [x] **Split.** Replace large high-gradient Gaussians with two smaller ones sampled from the
       parent. *Test:* over many samples the children's means follow the parent's covariance.
-- [ ] **Changing counts in the trainer and viewer.** Opacity reset, a densification schedule, and
+- [x] **Changing counts in the trainer and viewer.** Opacity reset, a densification schedule, and
       a timeline format that allows the count to change (snapshots now assume it is fixed).
       *Measure:* held-out PSNR and depth with and without densification.
 
