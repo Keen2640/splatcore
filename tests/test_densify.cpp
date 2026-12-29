@@ -7,6 +7,7 @@
 #include <random>
 
 #include "splat/densify.hpp"
+#include "splat/density_control.hpp"
 #include "splat/optim.hpp"
 #include "splat/synthetic.hpp"
 
@@ -313,6 +314,66 @@ static void test_split_replaces_parent_and_adam_state() {
   }
 }
 
+static void test_densify_and_prune_keeps_arrays_aligned() {
+  std::printf("[density control] clone, split and prune together keep parameters, moments and origins aligned\n");
+  Gaussians<float> g = random_gaussians<float>(6, 1.0f, 0.06f, 9);
+  // 0: clone (small), 1: split (large), 2: prune (faint), 3: faint and small with
+  // a high gradient, so cloned and then pruned twice. 4 and 5 are left alone.
+  const float size[6] = {0.01f, 0.05f, 0.01f, 0.01f, 0.05f, 0.01f};
+  for (int i = 0; i < 6; ++i) {
+    for (int k = 0; k < 3; ++k) g.log_scale[3 * i + k] = std::log(size[i]);
+    g.opacity_logit[i] = logit(i == 2 || i == 3 ? 0.001f : 0.5f);
+  }
+  Adam opt(g);
+  for (std::size_t i = 0; i < g.size(); ++i) opt.first_moment().opacity_logit[i] = float(i + 1);
+  const Gaussians<float> before = g;
+  DensityStats stats;
+  stats.reset(6);
+  for (int i : {0, 1, 3}) stats.sum[i] = 1.0;
+  stats.views.assign(6, 1);
+  std::vector<uint32_t> origin{0, 1, 2, 3, 4, 5};
+  std::mt19937 rng(1);
+  const DensifyResult r = densify_and_prune(g, opt, stats, origin, rng);
+  CHECK(r.cloned == 2 && r.split == 1 && r.pruned == 3, "cloned %zu split %zu pruned %zu", r.cloned, r.split, r.pruned);
+
+  // Survivors 0, 4, 5, then the clone of 0, then the two children of 1.
+  const std::vector<uint32_t> want{0, 4, 5, 0, 1, 1};
+  CHECK(origin == want, "origin ids");
+  CHECK(g.size() == 6 && stats.sum.size() == 6 && stats.views[0] == 0, "sizes and reset statistics");
+  const std::vector<float> moment{1, 5, 6, 0, 0, 0};
+  CHECK(opt.first_moment().opacity_logit == moment, "moments follow their Gaussians");
+  for (std::size_t j = 0; j < g.size() && j < want.size(); ++j)
+    CHECK(g.color_logit[3 * j] == before.color_logit[3 * want[j]], "color of %zu", j);
+
+  // At the cap nothing is added, though pruning still runs.
+  g = before;
+  Adam capped(g);
+  stats.reset(6);
+  for (int i : {0, 1}) stats.sum[i] = 1.0;
+  stats.views.assign(6, 1);
+  origin = {0, 1, 2, 3, 4, 5};
+  DensifySettings s;
+  s.max_count = 7;
+  const DensifyResult c = densify_and_prune(g, capped, stats, origin, rng, s);
+  CHECK(c.cloned == 1 && c.split == 0 && g.size() == 5, "cap: cloned %zu split %zu size %zu", c.cloned, c.split, g.size());
+}
+
+static void test_reset_opacity() {
+  std::printf("[density control] opacity reset lowers opacities and clears only their moments\n");
+  Gaussians<float> g = random_gaussians<float>(5, 1.0f, 0.06f, 4);
+  g.opacity_logit[0] = logit(0.001f);
+  g.opacity_logit[1] = logit(0.8f);
+  Adam opt(g);
+  opt.first_moment().opacity_logit.assign(5, 1.0f);
+  opt.second_moment().opacity_logit.assign(5, 1.0f);
+  opt.first_moment().mean[0] = 2.0f;
+  reset_opacity(g, opt);
+  CHECK(g.opacity_logit[0] == logit(0.001f), "a fainter Gaussian is unchanged");
+  CHECK(std::fabs(sigmoid(g.opacity_logit[1]) - 0.01f) < 1e-6f, "capped at 0.01");
+  CHECK(opt.first_moment().opacity_logit[1] == 0 && opt.second_moment().opacity_logit[1] == 0, "opacity moments");
+  CHECK(opt.first_moment().mean[0] == 2.0f, "other moments kept");
+}
+
 int main() {
   test_screen_gradient_finite_difference();
   test_statistic();
@@ -322,6 +383,8 @@ int main() {
   test_split_selection();
   test_split_children_follow_parent();
   test_split_replaces_parent_and_adam_state();
+  test_densify_and_prune_keeps_arrays_aligned();
+  test_reset_opacity();
   if (g_failures) {
     std::printf("\n%d check(s) FAILED\n", g_failures);
     return 1;

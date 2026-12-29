@@ -107,3 +107,35 @@ M3:
 - `make all test smoke` passes with GCC and Clang, `make sanitize` with GCC. The densify tests
   pass under ThreadSanitizer.
 - No training or speed numbers. `web/data` was not regenerated.
+
+## 2026-12-29: density control in the trainer
+
+**Done.** `density_control.hpp` runs one clone, split and prune step over the parameters and both
+Adam moments, and resets opacity. The trainer calls it behind `--densify-every` and
+`--reset-opacity-every`, both off by default. When the count changes, each timeline snapshot
+after the first carries one source index per Gaussian, and the viewer grows new Gaussians out of
+their parent. With the flags off, a single-threaded 300-step run writes the same timeline, splat
+file and test view, byte for byte, as before this change.
+
+**Broke.** The viewer's replay could start at a slightly negative time, when the first frame's
+timestamp was earlier than the `performance.now()` taken in `play()`, and the frame loop then
+threw and stopped. `main` does the same in headless Chromium. The time is now clamped.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.10 GHz, GCC 13.3.0), not the Apple
+M3. Ground truth is the procedural scene rendered by this engine. `./build/train` with the flags
+shown, 3,000 steps, one seed, one run each; 8 held-out views.
+
+| flags | Gaussians | PSNR, dB | depth AbsRel | depth d<1.05 | ms per step |
+|---|---:|---:|---:|---:|---:|
+| (none) | 8,000 | 30.47 | 0.0097 | 0.983 | 46.9 |
+| `--densify-every 100` | 27,067 | 32.46 | 0.0083 | 0.991 | 101.9 |
+| `--densify-every 100 --reset-opacity-every 500` | 25,957 | 32.20 | 0.0087 | 0.988 | 101.0 |
+| `--n 27067` (fixed count) | 27,067 | 32.05 | 0.0077 | 0.992 | 150.7 |
+
+- Most of the 2 dB over the baseline comes from having more Gaussians. At equal final count,
+  densifying is 0.4 dB better in color and worse in depth.
+- The opacity reset made every score slightly worse in this run.
+- Every initial Gaussian (scale 0.05) is above the 0.02 split limit, so splits far outnumber
+  clones. No threshold was tuned.
+- The fixed 27,067 run spent 16 ms per step in Adam, against 1.4 ms in the densified run. I have
+  not found out why; subnormal Adam moments are one guess.

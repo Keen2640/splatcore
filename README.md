@@ -47,6 +47,7 @@ include/splat/
   optim.hpp         Adam with per-group learning rates, L1 loss, PSNR
   prune.hpp         drop faint or oversized Gaussians, compact parameters and moments
   densify.hpp       screen-space gradient statistics, cloning, splitting
+  density_control.hpp  one clone, split and prune step, and the opacity reset
   synthetic.hpp     procedural scenes and camera rigs
   io.hpp            PPM, the common 32-byte .splat format, timeline snapshots
 tests/test_rasterizer.cpp   closed-form, occlusion, determinism and gradient checks
@@ -128,7 +129,7 @@ python3 -m http.server 5190 --directory web
 
 Then open http://localhost:5190. `./build/train --out web/data` regenerates the viewer data;
 see the top of `tools/train.cpp` for flags (`--iters`, `--n`, `--width`, `--height`, `--views`,
-`--threads`, `--seed`).
+`--threads`, `--seed`). Density control is off by default; `--densify-every 100` turns it on.
 
 ## Benchmark
 

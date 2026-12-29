@@ -30,6 +30,8 @@ test: $(BIN)/test_rasterizer $(BIN)/test_pruning $(BIN)/test_densify
 # export run; the scores it prints mean nothing.
 smoke: $(BIN)/train
 	$(BIN)/train --iters 20 --n 500 --width 64 --height 48 --views 8 --test-views 2 --out $(BIN)/smoke
+	$(BIN)/train --iters 20 --n 500 --width 64 --height 48 --views 8 --test-views 2 --densify-every 5 \
+	  --densify-from 5 --densify-until 15 --densify-grad 1e-6 --reset-opacity-every 10 --out $(BIN)/smoke-densify
 
 # The same build, tests and smoke run under AddressSanitizer and UBSan.
 sanitize:

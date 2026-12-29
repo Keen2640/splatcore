@@ -38,7 +38,7 @@ Rules for every step:
       and start with zero moments.
 - [x] **Split.** Replace large high-gradient Gaussians with two smaller ones sampled from the
       parent. *Test:* over many samples the children's means follow the parent's covariance.
-- [ ] **Changing counts in the trainer and viewer.** Opacity reset, a densification schedule, and
+- [x] **Changing counts in the trainer and viewer.** Opacity reset, a densification schedule, and
       a timeline format that allows the count to change (snapshots now assume it is fixed).
       *Measure:* held-out PSNR and depth with and without densification.
 
