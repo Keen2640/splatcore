@@ -41,5 +41,12 @@ bench: $(BIN)/bench
 train: $(BIN)/train
 	$(BIN)/train
 
+# Extra tests, attached to `all` and `test`.
+.PHONY: test-ssim
+all: $(BIN)/test_ssim
+test: test-ssim
+test-ssim: $(BIN)/test_ssim
+	$(BIN)/test_ssim
+
 clean:
 	rm -rf $(BIN)

@@ -1,5 +1,37 @@
 # Engineering log
 
+## 2026-12-30: SSIM and its gradient
+
+**Done.** `ssim.hpp`: mean SSIM with an 11 x 11 Gaussian window (sigma 1.5) and a hand-derived
+gradient with respect to the first image. The trainer does not use it yet; the loss term is the
+next step. Taken before spherical harmonics, which needs the parameter arrays that the open
+density-control pull request changes.
+
+**Choice.** The image is zero outside its borders, as in the reference 3D Gaussian Splatting
+loss. That makes the blur its own transpose, so the backward pass reuses it. The cost is that
+statistics near a border include zeros.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.30 GHz, GCC 13.3.0), not the Apple
+M3:
+
+- `make test`: gradient against central finite differences in double, relative L2 error 5.0e-08
+  on 17 x 13 and 8.4e-09 on 7 x 5 (smaller than the window). Value against a brute-force 2D
+  window sum, difference at most 2e-15. Float against double on 96 x 64: gradient relative
+  difference 3.4e-07.
+- `./build/test_ssim --time`, random images, float, median of 21, two runs:
+
+| size | threads | value ms | value and gradient ms |
+|---|---:|---:|---:|
+| 256 x 192 | 1 | 8.3 | 13.4 to 13.5 |
+| 256 x 192 | 4 | 4.0 to 4.7 | 6.8 to 8.3 |
+| 640 x 480 | 1 | 55.1 to 55.9 | 88.8 to 89.9 |
+| 640 x 480 | 4 | 20.9 to 22.3 | 38.7 to 39.0 |
+
+- This is not cheap. At 256 x 192 on 4 threads it would be a noticeable part of a training step,
+  and the blur has not been optimized.
+- `make all test smoke` passes with GCC and Clang, `make sanitize` with GCC, and the SSIM tests
+  pass under ThreadSanitizer. No training results, and `web/data` is unchanged.
+
 ## 2026-12-23: CI, sanitizers and a roadmap
 
 **Done.** A CI workflow that builds everything and runs the tests with GCC and Clang, plus an
