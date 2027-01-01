@@ -70,7 +70,8 @@ static double ssim_reference(const Image<double>& x, const Image<double>& y) {
 
 static void test_identity_and_reference(ThreadPool& pool) {
   std::printf("[ssim] identity, symmetry and brute-force reference\n");
-  const int sizes[][2] = {{40, 31}, {7, 5}, {1, 1}};
+  // Narrower or shorter than the window, exactly the window, and one wider.
+  const int sizes[][2] = {{40, 31}, {3, 40}, {40, 3}, {11, 11}, {12, 10}, {7, 5}, {1, 1}};
   for (auto& s : sizes) {
     Image<double> x, y;
     image_pair(s[0], s[1], 1, x, y);

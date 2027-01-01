@@ -16,6 +16,7 @@
 // W' is the transpose of W. With a symmetric window and zero padding W' = W, so
 // the backward pass reuses the same blur.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -41,26 +42,34 @@ namespace detail {
 
 // Separable blur of one channel: rows, then columns. Taps outside the image are
 // skipped, which is the same as reading zeros there.
+//
+// Both passes add one weighted tap to a whole output row before moving to the
+// next tap. The inner loop then walks contiguous memory, so the compiler can
+// vectorize it, including in the column pass, where reading one pixel's taps
+// together would jump a full row between reads.
 template <class T>
 void ssim_blur(const std::vector<T>& in, std::vector<T>& out, int width, int height, ThreadPool& pool) {
   const auto w = ssim_window<T>();
   std::vector<T> rows(in.size());
   out.resize(in.size());
-  auto pass = [&](const std::vector<T>& src, std::vector<T>& dst, bool horizontal) {
-    pool.parallel_for(std::size_t(height), [&](std::size_t y, unsigned) {
-      for (int x = 0; x < width; ++x) {
-        const int pos = horizontal ? x : int(y), len = horizontal ? width : height;
-        const std::ptrdiff_t stride = horizontal ? 1 : width;
-        const std::ptrdiff_t c = std::ptrdiff_t(y) * width + x;
-        const int lo = std::max(-kSsimRadius, -pos), hi = std::min(kSsimRadius, len - 1 - pos);
-        T s = 0;
-        for (int k = lo; k <= hi; ++k) s += w[k + kSsimRadius] * src[c + k * stride];
-        dst[c] = s;
-      }
-    }, 8);
+  auto add = [](T* dst, const T* src, T weight, int count) {
+    for (int i = 0; i < count; ++i) dst[i] += weight * src[i];
   };
-  pass(in, rows, true);
-  pass(rows, out, false);
+  pool.parallel_for(std::size_t(height), [&](std::size_t y, unsigned) {
+    const T* src = in.data() + y * width;
+    T* dst = rows.data() + y * width;
+    for (int k = -kSsimRadius; k <= kSsimRadius; ++k) {
+      const int lo = std::max(0, -k), hi = std::min(width, width - k);  // x + k stays inside the row
+      if (lo < hi) add(dst + lo, src + lo + k, w[k + kSsimRadius], hi - lo);
+    }
+  }, 8);
+  pool.parallel_for(std::size_t(height), [&](std::size_t y, unsigned) {
+    T* dst = out.data() + y * width;
+    std::fill(dst, dst + width, T(0));
+    const int lo = std::max(-kSsimRadius, -int(y)), hi = std::min(kSsimRadius, height - 1 - int(y));
+    for (int k = lo; k <= hi; ++k)
+      add(dst, rows.data() + (std::ptrdiff_t(y) + k) * width, w[k + kSsimRadius], width);
+  }, 8);
 }
 
 }  // namespace detail

@@ -1,5 +1,32 @@
 # Engineering log
 
+## 2027-01-01: a faster SSIM blur
+
+**Done.** Both blur passes now add one weighted tap to a whole output row at a time, not all 11
+taps to one pixel. The inner loop walks contiguous memory and the compiler can vectorize it. The
+column pass no longer jumps a full image row between reads. Added reference-test sizes narrower
+than, equal to and just above the 11-pixel window.
+
+**What changed in the output.** With `-ffp-contract=off`, value and gradient are bit-identical to
+the previous code (GCC, float and double, ten sizes from 1 x 1 to 640 x 480). With the default
+flags GCC's results differ in rounding: at most 2.2e-08 in the value and 2.3e-07 relative L2 in
+the gradient for float. Clang's are bit-identical. My reading is that GCC fuses multiply-add
+differently in the two loop shapes.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.10 GHz, GCC 13.3.0), not the Apple
+M3, and not the same VM as the entry below. `./build/test_ssim --time`, random images, float,
+each run a median of 21, three alternating before and after runs:
+
+| size | threads | value ms, before to after | value and gradient ms, before to after |
+|---|---:|---:|---:|
+| 256 x 192 | 1 | 10.6-10.8 to 2.5-3.1 | 17.2-17.4 to 4.0-4.2 |
+| 256 x 192 | 4 | 4.8-4.9 to 2.5-2.6 | 8.1-8.3 to 4.3-4.7 |
+| 640 x 480 | 1 | 68.1-68.9 to 16.1-17.1 | 110.6-111.1 to 27.0-27.9 |
+| 640 x 480 | 4 | 24.3-25.0 to 11.3-11.7 | 41.6-43.4 to 20.2-20.9 |
+
+- At 256 x 192, 4 threads are now no faster than 1. Thread wake-up cost and the serial per-pixel
+  loops are my guess; I did not profile it.
+
 ## 2026-12-30: SSIM and its gradient
 
 **Done.** `ssim.hpp`: mean SSIM with an 11 x 11 Gaussian window (sigma 1.5) and a hand-derived
