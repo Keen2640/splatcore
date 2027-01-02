@@ -1,5 +1,34 @@
 # Engineering log
 
+## 2027-01-02: D-SSIM in the training loss
+
+**Done.** `--ssim W` trains on `(1 - W) L1 + W (1 - SSIM)`; it is off by default, so published
+data and numbers do not change. As in the reference 3D Gaussian Splatting code, "D-SSIM" is
+`1 - SSIM`, not half of it. The trainer now also prints held-out SSIM.
+
+**Measured** on a cloud Linux VM (4 threads, Intel Xeon at 2.10 GHz, GCC 13.3.0), not the Apple
+M3. Ground truth is the procedural scene rendered by this engine. `./build/train --seed S --ssim W`,
+3,000 steps, 8,000 Gaussians, one run per row:
+
+| seed | W | held-out PSNR, dB | held-out SSIM | depth AbsRel | depth d<1.05 | ms per step |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 30.46 | 0.97258 | 0.0097 | 0.983 | 37.9 |
+| 1 | 0.2 | 30.78 | 0.97545 | 0.0094 | 0.987 | 46.2 |
+| 2 | 0 | 30.51 | 0.97278 | 0.0092 | 0.990 | 38.7 |
+| 2 | 0.2 | 30.70 | 0.97486 | 0.0086 | 0.992 | 48.2 |
+| 3 | 0 | 30.38 | 0.97244 | 0.0093 | 0.987 | 42.0 |
+| 3 | 0.2 | 30.66 | 0.97499 | 0.0090 | 0.986 | 48.7 |
+
+- PSNR, SSIM and depth AbsRel improved on all three seeds, by a small amount. The SSIM gain is
+  the least surprising, since it is what the loss optimizes.
+- Worse: each step takes 16 to 25% longer, and depth d<1.05 dropped slightly on seed 3.
+- Only W = 0.2 was tried.
+
+**Checked.** Finite differences in double of the combined loss through the rasterizer: relative
+L2 error at most 1.4e-07 over the five parameter groups. With the flag off, 1 thread, 300 steps
+and `-ffp-contract=off`, the timeline, splat file, a test view, the log and the manifest (timing
+aside) are identical to the previous commit.
+
 ## 2027-01-01: a faster SSIM blur
 
 **Done.** Both blur passes now add one weighted tap to a whole output row at a time, not all 11
