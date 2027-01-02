@@ -13,6 +13,10 @@
 // Ground truth is a procedural scene rendered by the same rasterizer
 // (no real photos yet: a from-scratch structure-from-motion front end is the
 // next milestone, see README).
+//
+// --ssim W (0 to 1, off by default) trains on (1 - W) L1 + W (1 - SSIM) instead
+// of L1 alone; the original method uses W = 0.2. "train L1" stays the L1 part.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -23,12 +27,14 @@
 #include "splat/io.hpp"
 #include "splat/optim.hpp"
 #include "splat/rasterizer.hpp"
+#include "splat/ssim.hpp"
 #include "splat/synthetic.hpp"
 
 using namespace splat;
 using Clock = std::chrono::steady_clock;
 
 struct Args {
+  float ssim_weight = 0;  // 0 = L1 only
   int iters = 3000, n = 8000, width = 256, height = 192, views = 48, test_views = 8, threads = 0;
   uint32_t seed = 1;
   std::string out = "out";
@@ -39,7 +45,8 @@ static Args parse(int argc, char** argv) {
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string k = argv[i];
     const char* v = argv[i + 1];
-    if (k == "--iters") a.iters = std::atoi(v);
+    if (k == "--ssim") a.ssim_weight = float(std::atof(v));
+    else if (k == "--iters") a.iters = std::atoi(v);
     else if (k == "--n") a.n = std::atoi(v);
     else if (k == "--width") a.width = std::atoi(v);
     else if (k == "--height") a.height = std::atoi(v);
@@ -188,6 +195,7 @@ int main(int argc, char** argv) {
       render_forward(g, train_cams[v], rs, pool, img, st);
       auto b = Clock::now();
       last_l1 = l1_loss(img, train_imgs[v], &dimg);
+      if (args.ssim_weight > 0) add_dssim(img, train_imgs[v], args.ssim_weight, pool, dimg);
       l1_window += last_l1;
       ++l1_count;
       render_backward(g, train_cams[v], rs, pool, st, dimg, grad);
@@ -233,6 +241,14 @@ int main(int argc, char** argv) {
                 per_view[i].abs_rel, per_view[i].delta);
   std::printf("  mean  : PSNR %.2f dB | depth AbsRel %.4f | depth d<1.05 %.3f\n", final_score.psnr,
               final_score.abs_rel, final_score.delta);
+  // SSIM on colors clamped to [0, 1], as PSNR is. The window pads with zeros.
+  double mean_ssim = 0;
+  for (std::size_t i = 0; i < test_cams.size(); ++i) {
+    Image<float> p = render_full(g, test_cams[i]).img;
+    for (float& x : p.data) x = std::clamp(x, 0.0f, 1.0f);
+    mean_ssim += ssim(p, test_targets[i].img, pool) / double(test_cams.size());
+  }
+  std::printf("  mean SSIM %.5f\n", mean_ssim);
 
   for (std::size_t i = 0; i < std::min<std::size_t>(3, test_cams.size()); ++i)
     side_by_side(test_targets[i].img, render_full(g, test_cams[i]).img,

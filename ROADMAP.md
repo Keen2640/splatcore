@@ -55,9 +55,9 @@ Rules for every step:
 
 ## 4. D-SSIM
 
-- [ ] **SSIM and its gradient.** 11 x 11 Gaussian window. *Test:* SSIM of an image with itself is
+- [x] **SSIM and its gradient.** 11 x 11 Gaussian window. *Test:* SSIM of an image with itself is
       1; finite differences on small images, including borders.
-- [ ] **Loss term in the trainer.** `0.8 L1 + 0.2 D-SSIM` behind a flag. *Measure:* held-out PSNR
+- [x] **Loss term in the trainer.** `0.8 L1 + 0.2 D-SSIM` behind a flag. *Measure:* held-out PSNR
       and SSIM against L1 alone, including anything that gets worse.
 
 ## 5. Structure from motion, from scratch
