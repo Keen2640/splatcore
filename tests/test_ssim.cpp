@@ -1,5 +1,6 @@
 // SSIM tests: identity, a brute-force reference, finite differences in double,
-// thread determinism and float against double.
+// thread determinism, float against double, and the training loss gradient
+// through the rasterizer.
 //
 //   ./build/test_ssim          run the tests
 //   ./build/test_ssim --time   also time the loss and its gradient
@@ -10,7 +11,9 @@
 #include <random>
 #include <thread>
 
+#include "splat/rasterizer.hpp"
 #include "splat/ssim.hpp"
+#include "splat/synthetic.hpp"
 
 using namespace splat;
 
@@ -135,6 +138,66 @@ static void test_threads_and_float(ThreadPool& pool) {
   CHECK(std::fabs(f - a) < 1e-5 && rel < 1e-3, "float drifts from double");
 }
 
+// The training loss (1 - w) L1 + w (1 - SSIM) of a render, differentiated all
+// the way to the Gaussian parameters.
+static void test_training_loss_gradient(ThreadPool& pool) {
+  std::printf("[loss] L1 + D-SSIM through the rasterizer vs central finite differences (double)\n");
+  Gaussians<double> g = random_gaussians<double>(24, 0.6, 0.12, 3), other = random_gaussians<double>(24, 0.6, 0.12, 9);
+  for (auto* s : {&g, &other})
+    for (std::size_t i = 0; i < s->size(); ++i) s->mean[3 * i + 2] += 3.0;
+  const auto cam = Camera<float>::look_at({0.3f, -0.2f, 0}, {0, 0, 3}, {0, -1, 0}, 0.8f, 48, 40).cast<double>();
+  RasterSettings<double> rs;
+  rs.background = {0.2, 0.4, 0.6};
+  const double weight = 0.2;
+
+  Image<double> target, img;
+  ForwardState<double> st;
+  render_forward(other, cam, rs, pool, target, st);
+  // Returns the loss; fills dimg with dL/dimage if given. st keeps this render.
+  auto loss = [&](Image<double>* dimg) {
+    render_forward(g, cam, rs, pool, img, st);
+    const double n = double(img.data.size());
+    Image<double> d(img.width, img.height);
+    double l1 = 0;
+    for (std::size_t i = 0; i < img.data.size(); ++i) {
+      const double e = img.data[i] - target.data[i];
+      l1 += std::fabs(e) / n;
+      d.data[i] = (e > 0 ? 1 / n : (e < 0 ? -1 / n : 0.0));
+    }
+    const double dssim = add_dssim(img, target, weight, pool, d);
+    if (dimg) *dimg = d;
+    return (1 - weight) * l1 + weight * dssim;
+  };
+
+  Image<double> dimg;
+  loss(&dimg);
+  Gaussians<double> grad;
+  render_backward(g, cam, rs, pool, st, dimg, grad);
+
+  const char* names[5] = {"mean", "log_scale", "quat", "opacity", "color"};
+  auto groups = g.groups();
+  auto ggroups = grad.groups();
+  const double eps = 1e-6;
+  for (int k = 0; k < 5; ++k) {
+    auto& p = *groups[k];
+    double num2 = 0, diff2 = 0;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+      const double old = p[i];
+      p[i] = old + eps;
+      const double lp = loss(nullptr);
+      p[i] = old - eps;
+      const double lm = loss(nullptr);
+      p[i] = old;
+      const double fd = (lp - lm) / (2 * eps);
+      num2 += fd * fd;
+      diff2 += (fd - (*ggroups[k])[i]) * (fd - (*ggroups[k])[i]);
+    }
+    const double rel = std::sqrt(diff2 / std::max(num2, 1e-30));
+    std::printf("  %-10s params=%3zu  relative L2 error=%.2e\n", names[k], p.size(), rel);
+    CHECK(num2 > 0 && rel < 1e-5, "%s gradient relative error %.3e", names[k], rel);
+  }
+}
+
 static void time_loss() {
   const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
   std::printf("[time] float SSIM, median of 21 runs, ms\n");
@@ -168,6 +231,7 @@ int main(int argc, char** argv) {
   test_identity_and_reference(pool);
   test_finite_difference(pool);
   test_threads_and_float(pool);
+  test_training_loss_gradient(pool);
   if (argc > 1 && !std::strcmp(argv[1], "--time")) time_loss();
   if (g_failures) {
     std::printf("\n%d check(s) FAILED\n", g_failures);

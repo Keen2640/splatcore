@@ -128,4 +128,21 @@ double ssim(const Image<T>& x, const Image<T>& y, ThreadPool& pool, Image<T>* gr
   return sum / double(3 * n);
 }
 
+// Adds the structural term of the 3D Gaussian Splatting loss,
+//
+//   L = (1 - weight) L1 + weight (1 - SSIM),
+//
+// to an L1 gradient: grad holds dL1/dimg on entry and dL/dimg on return. The
+// result is 1 - SSIM. (The paper calls this term D-SSIM and, like its reference
+// code, uses 1 - SSIM rather than half of it.)
+template <class T>
+double add_dssim(const Image<T>& img, const Image<T>& target, T weight, ThreadPool& pool, Image<T>& grad) {
+  assert(grad.data.size() == img.data.size());
+  Image<T> dssim;
+  const double s = ssim(img, target, pool, &dssim);
+  for (std::size_t i = 0; i < grad.data.size(); ++i)
+    grad.data[i] = (T(1) - weight) * grad.data[i] - weight * dssim.data[i];
+  return 1.0 - s;
+}
+
 }  // namespace splat

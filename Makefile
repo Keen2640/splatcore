@@ -48,5 +48,11 @@ test: test-ssim
 test-ssim: $(BIN)/test_ssim
 	$(BIN)/test_ssim
 
+# A few steps with the D-SSIM loss term.
+.PHONY: smoke-ssim
+smoke: smoke-ssim
+smoke-ssim: $(BIN)/train
+	$(BIN)/train --ssim 0.2 --iters 20 --n 500 --width 64 --height 48 --views 8 --test-views 2 --out $(BIN)/smoke-ssim
+
 clean:
 	rm -rf $(BIN)
